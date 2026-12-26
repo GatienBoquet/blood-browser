@@ -621,7 +621,7 @@ priv fn nav_module(mut rt: js.Runtime) -> u32 {
 priv fn navigation_settled(mut rt: js.Runtime, id: u32, f: js.Value, result: js.Value) {
     let owner = rt.hidden(f, 3)
     let n = owner.bits.to_u32()
-    if n >= rt.host.slots.navigation.len() { return }
+    if n >= rt.host.slots.navigation.at.len() || rt.host.slots.navigation.cls[n] != CLS_NAVIGATION { return }
     let mine = rt.host.slots.navigation.at[n].turn
     if rt.hidden(f, 2) != js.Value.uint(mine.to_u64()) { return }
     if id == 29 { end_navigation(mut rt, n, result); return }
