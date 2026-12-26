@@ -75,3 +75,18 @@ test "chunks however they are cut" {
     let c = Chunks {}
     assert (try c.feed("2\r\nabc", mut out)) is .Err(_)
 }
+
+test "any number of chunks, and a limit on each one's extensions" {
+    let c = Chunks {}
+    let out: Vec<u8> = []
+    for _ in 0..70_000 {
+        let _ = c.feed("1\r\nx\r\n", mut out)?
+        out.clear()
+    }
+    let _ = c.feed("0\r\n\r\n", mut out)?
+    assert c.done()
+    let long = Chunks {}
+    let _ = long.feed("1;", mut out)?
+    let filler: Vec<u8> = Vec.filled(65_537, 'a')
+    assert (try long.feed(filler, mut out)) is .Err(_)
+}
