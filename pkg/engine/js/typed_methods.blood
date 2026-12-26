@@ -174,7 +174,13 @@ priv fn typed_from_string(mut rt: Runtime, ctor: Value, text: Value, map: Value,
     if c.wide {
         n = 0
         let at = 0u32
-        while at < c.len { at = char_end(rt, c, at); n += 1 }
+        while at < c.len {
+            // poll can collect, so do not retain `c` across it; the text itself remains rooted.
+            let now = rt.chars(text)
+            at = char_end(rt, now, at)
+            n += 1
+            if n % 4096 == 0 { rt.poll()? }
+        }
     }
     let result = typed_target(mut rt, ctor, n)?
     let at = 0u32

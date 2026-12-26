@@ -196,6 +196,7 @@ test "TypedArray locale conversion dispatches on each element with the original 
 test "typed array from a string walks code points, and sees a replaced iterator" {
     verify_script("Uint8Array.from('a\\u00e9z',c=>c.charCodeAt(0)).join()", "97,233,122")?
     verify_script("Uint32Array.from('a\\u{1f642}\\ud83d',c=>c.codePointAt(0)).join()", "97,128578,55357")?
+    verify_script("Uint32Array.from(('\\u{1f642}'.repeat(5000))+'\\ud83d',c=>c.codePointAt(0)).length", "5001")?
     verify_script("Uint8Array.from('123').join()+Uint8Array.from('').length", "1,2,30")?
     verify_script("Uint8Array.from('ab',function(c,i){return this.k+i},{k:5}).join()", "5,6")?
     verify_script("String.prototype[Symbol.iterator]=function*(){yield 7};Uint8Array.from('abc').join()", "7")?
