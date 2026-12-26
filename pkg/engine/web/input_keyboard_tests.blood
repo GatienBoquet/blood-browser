@@ -102,3 +102,16 @@ test "input: a key in an editable element fires a cancelable textInput" {
     p.type_text("#x", "az")?
     assert p.evaluate("n+document.querySelector('#x').textContent")? == "\"2a\""
 }
+
+test "input: removed rich editor does not receive textInput" {
+    let p = input_page("<div id=x contenteditable></div>")?
+    defer p.close()
+    let _ = p.evaluate("""
+    var seen=[];var x=document.querySelector('#x');
+    x.addEventListener('beforeinput',()=>x.remove());
+    document.addEventListener('textInput',()=>seen.push('textInput'));
+    x.focus()
+    """)?
+    p.type_text("#x", "z")?
+    assert p.evaluate("seen.join()")? == "\"\""
+}

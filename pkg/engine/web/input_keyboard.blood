@@ -269,7 +269,7 @@ priv fn rich_key(mut rt: js.Runtime, n: base.NodeId, k: KeyStroke) {
     let kind = edit_kind(k, true)
     if kind == "" { return }
     let data: Option<str> = if kind == "insertText" { .Some(k.key.clone()) } else { .None }
-    if !edit_notify(mut rt, n, kind, data, true) { return }
+    if !edit_notify(mut rt, n, kind, data, true) || !connected(rt.host.doc, n) { return }
     if data is .Some(piece) { if !text_input(mut rt, n, piece) { return } }
     let _ = edit_apply(mut rt, n, kind, data)
 }
