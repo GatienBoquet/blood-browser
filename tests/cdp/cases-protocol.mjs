@@ -280,8 +280,10 @@ t('Enter with a separate char event inserts one newline', async ({ cdp, eq }) =>
 });
 
 t('an isolated world can navigate a fragment without a page-world navigation object', async ({ cdp, base, eq }) => {
-  const p = await cdp.page(base + '/');
+  const p = await cdp.page();
   await p.send('Page.enable');
+  const { loaderId } = await p.send('Page.navigate', { url: base + '/' });
+  await p.wait('Page.loadEventFired');
   const { frameTree } = await p.send('Page.getFrameTree');
   const { executionContextId } = await p.send('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: 'navigation-probe' });
   const expression = `Promise.race([
@@ -290,4 +292,7 @@ t('an isolated world can navigate a fragment without a page-world navigation obj
   ])`;
   const result = await p.send('Runtime.evaluate', { expression, contextId: executionContextId, awaitPromise: true, returnByValue: true });
   eq(result.result.value, '#isolated');
+  await p.send('Runtime.evaluate', { expression: `window.seen = 0; navigation.onnavigate = () => seen++` });
+  await p.send('Runtime.evaluate', { expression: `location.hash = '#page-listener'`, contextId: executionContextId });
+  eq((await p.send('Runtime.evaluate', { expression: 'seen' })).result.value, 1);
 });

@@ -98,10 +98,13 @@ pub fn Window_navigation(mut rt: js.Runtime) -> js.Value {
     rt.host.bindings.singletons.insert(CLS_NAVIGATION, v)
     v
 }
-/// The Navigation object belonging to the caller. Browser-driven navigation is
-/// always handled in the page world; script calls use their own world's object.
+/// The page Navigation is shared by browser changes. An isolated script falls
+/// back to its own object only when the page has never asked for Navigation.
 priv fn nav_object(rt: js.Runtime) -> Option<js.Value> {
-    if rt.host.bindings.world != 0 && rt.realm == 0 { return rt.host.bindings.parked[0].singletons.lookup(CLS_NAVIGATION) }
+    if rt.host.bindings.world != 0 {
+        let page = rt.host.bindings.parked[0].singletons.lookup(CLS_NAVIGATION)
+        if page.is_some() || rt.realm == 0 { return page }
+    }
     rt.host.bindings.singletons.lookup(CLS_NAVIGATION)
 }
 
