@@ -109,7 +109,7 @@ test "input: removed rich editor does not receive textInput" {
     let _ = p.evaluate("""
     var seen=[];var x=document.querySelector('#x');
     x.addEventListener('beforeinput',()=>x.remove());
-    document.addEventListener('textInput',()=>seen.push('textInput'));
+    x.addEventListener('textInput',()=>seen.push('textInput'));
     x.focus()
     """)?
     p.type_text("#x", "z")?
