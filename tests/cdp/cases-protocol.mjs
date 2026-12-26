@@ -278,3 +278,16 @@ t('Enter with a separate char event inserts one newline', async ({ cdp, eq }) =>
   await enter('keyUp');
   eq(await evaluate('box.value'), '\n\n');
 });
+
+t('an isolated world can navigate a fragment without a page-world navigation object', async ({ cdp, base, eq }) => {
+  const p = await cdp.page(base + '/');
+  await p.send('Page.enable');
+  const { frameTree } = await p.send('Page.getFrameTree');
+  const { executionContextId } = await p.send('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: 'navigation-probe' });
+  const expression = `Promise.race([
+    navigation.navigate('#isolated').finished.then(() => location.hash),
+    new Promise(resolve => setTimeout(() => resolve('timeout'), 1000)),
+  ])`;
+  const result = await p.send('Runtime.evaluate', { expression, contextId: executionContextId, awaitPromise: true, returnByValue: true });
+  eq(result.result.value, '#isolated');
+});
