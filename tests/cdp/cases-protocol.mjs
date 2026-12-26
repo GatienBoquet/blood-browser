@@ -295,4 +295,7 @@ t('an isolated world can navigate a fragment without a page-world navigation obj
   await p.send('Runtime.evaluate', { expression: `window.seen = 0; navigation.onnavigate = () => seen++` });
   await p.send('Runtime.evaluate', { expression: `location.hash = '#page-listener'`, contextId: executionContextId });
   eq((await p.send('Runtime.evaluate', { expression: 'seen' })).result.value, 1);
+  await p.send('Runtime.evaluate', { expression: `delete window.navigation; window.gate = {}; Object.defineProperty(window.gate, 'then', { get() { navigation; return resolve => resolve() } }); navigation.onnavigate = e => e.intercept({ handler: () => gate })`, contextId: executionContextId });
+  const raced = await p.send('Runtime.evaluate', { expression: `Promise.race([navigation.navigate('#race').finished.then(() => location.hash), new Promise(resolve => setTimeout(() => resolve('timeout'), 1000))])`, contextId: executionContextId, awaitPromise: true, returnByValue: true });
+  eq(raced.result.value, '#race');
 });
