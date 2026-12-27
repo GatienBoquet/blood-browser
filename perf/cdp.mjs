@@ -61,7 +61,10 @@ async function dial(port, path) {
   });
   c.send = (method, params = {}, sessionId) => {
     const body = Buffer.from(JSON.stringify({ id: ++id, method, params, sessionId }));
-    const head = body.length < 126 ? Buffer.from([0x81, 0x80 | body.length, 0, 0, 0, 0]) : Buffer.from([0x81, 0xFE, body.length >> 8, body.length & 255, 0, 0, 0, 0]);
+    let head;
+    if (body.length < 126) head = Buffer.from([0x81, 0x80 | body.length, 0, 0, 0, 0]);
+    else if (body.length < 65536) { head = Buffer.alloc(8); head[0] = 0x81; head[1] = 0xFE; head.writeUInt16BE(body.length, 2); }
+    else { head = Buffer.alloc(14); head[0] = 0x81; head[1] = 0xFF; head.writeBigUInt64BE(BigInt(body.length), 2); }
     const mine = id; s.write(Buffer.concat([head, body]));
     return new Promise((r, j) => waits.set(mine, (m) => (m.error ? j(new Error(m.error.message)) : r(m.result))));
   };
