@@ -65,13 +65,13 @@ console.table(Object.entries(parts).map(([step, x]) => ({ step, ...Object.fromEn
 console.log('in the page, median ms', await page.evaluate(async () => {
   const out = {}, put = (k, t) => (out[k] ??= []).push(performance.now() - t), g = (id) => document.getElementById(id);
   for (let i = 0; i < 20; i++) {
-    let t = performance.now(); g('open').click(); put('open', t); t = performance.now(); g('sent').getBoundingClientRect(); put('open: read', t);
-    const m = g('mail'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(m, 'q@w.e'); t = performance.now(); m.dispatchEvent(new Event('input', { bubbles: true })); put('input', t); t = performance.now(); g('sent').getBoundingClientRect(); put('input: read', t);
-    t = performance.now(); g('save').click(); put('save', t); t = performance.now(); g('sent').getBoundingClientRect(); put('save: read', t); await new Promise((r) => setTimeout(r, 5));
+    let t = performance.now(); g('open').click(); put('open: event', t); await 0; await 0; put('open: event and render', t); t = performance.now(); g('sent').getBoundingClientRect(); put('open: read', t);
+    const m = g('mail'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(m, 'q@w.e'); t = performance.now(); m.dispatchEvent(new Event('input', { bubbles: true })); put('input: event', t); await 0; await 0; put('input: event and render', t); t = performance.now(); g('sent').getBoundingClientRect(); put('input: read', t);
+    t = performance.now(); g('save').click(); put('save: event', t); await 0; await 0; put('save: event and render', t); t = performance.now(); g('sent').getBoundingClientRect(); put('save: read', t); await new Promise((r) => setTimeout(r, 5));
     t = performance.now(); document.elementsFromPoint(30, 170); put('hit', t); t = performance.now(); document.querySelectorAll('#open'); put('query', t);
   }
   return Object.fromEntries(Object.entries(out).map(([k, l]) => [k, +l.sort((a, b) => a - b)[10].toFixed(2)]));
-}));
+}).catch(String));
 if (p) {
   const rec = spawn('perf', ['record', '-a', '-F', '5000', '--call-graph', 'fp', '-o', join(here, 'out/perf.data')], { stdio: 'ignore' });
   await new Promise((r) => setTimeout(r, 500)); lines.length = 0;
