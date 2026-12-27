@@ -18,7 +18,7 @@ const run = promisify(execFile);
 for (const n of ['app', 'big']) {
   const all = {};
   for (let i = 0; i < 15; i++) {
-    const { stdout } = await run(process.argv[2], ['text', `http://127.0.0.1:${server.address().port}/${n}`, '--timings', '--json', '--allow-private-networks'].filter((a) => a !== process.env.WITHOUT), { maxBuffer: 1e8 });
+    const { stdout } = await run(process.argv[2], ['text', `http://127.0.0.1:${server.address().port}/${n}`, '--timings', '--json'], { maxBuffer: 1e8 });
     const t = JSON.parse(stdout).timings ?? JSON.parse(stdout)[0].timings;
     for (const [k, v] of Object.entries(t)) (all[k] ??= []).push(v);
   }
