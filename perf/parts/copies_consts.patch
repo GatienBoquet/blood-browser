@@ -1,0 +1,279 @@
+diff --git a/pkg/engine/js/bytecode.blood b/pkg/engine/js/bytecode.blood
+index 4908ef1..dc14d0f 100644
+--- a/pkg/engine/js/bytecode.blood
++++ b/pkg/engine/js/bytecode.blood
+@@ -299,6 +299,8 @@ struct Builder {
+     tries: u32 = 0
+     optional: Vec<u32> = []
+     loops: Vec<Target> = []
++    /// Where `effect` leaves values that nobody wants.
++    sink: u32 = 0
+     aliases: Vec<(u32, u32)> = []
+     next: u32 = 5
+     high: u32 = 5
+@@ -632,9 +634,9 @@ priv fn compile_body(mut b: Builder, u: Unit, index: u32) {
+         expr(mut b, u, f.body, 0)
+     } else {
+         statements(mut b, u, if index == 0 { u.tree.body } else { f.body })
+-        if index != 0 || module { b.load(0, UNDEFINED) }
++        if index != 0 || module { b.emit(RET, 0, constant_return(UNDEFINED), 0) }
+     }
+-    b.emit(RET, 0, 0, 0)
++    if f.expr_body || !(index != 0 || module) { b.emit(RET, 0, 0, 0) }
+     if reject != NIL {
+         b.patch(reject)
+         b.emit(REJECT_ASYNC, 0, 0, 0)
+@@ -656,6 +658,13 @@ priv fn clear(mut b: Builder, r: u32, how: u32) {
+     b.cleared = b.code.len()
+ }
+ 
++/// Operand b of a `RET` that returns undefined, null, false or true, and not register a.
++/// A string that isn't made yet has the same tag, so ask for the four by name.
++priv fn constant_return(v: Value) -> u32 { if v == UNDEFINED || v == NULL || v == FALSE || v == TRUE { v.ix() + 1 } else { 0 } }
++
++/// Statements of a script have a value, which `eval` returns. Those of functions don't.
++priv fn no_completion(mut b: Builder) { if b.script { b.load(0, UNDEFINED) } }
++
+ priv fn enter_scope(mut b: Builder, u: Unit, scope: u32) {
+     if scope == NIL { return }
+     let s = u.tree.scopes[scope]
+@@ -1032,7 +1041,10 @@ priv fn expr(mut b: Builder, u: Unit, id: u32, dst: u32) {
+                 b.patch(k)
+             }
+         }
+-        .Seq => { for x in u.tree.list(n.a) { expr(mut b, u, x, dst) } }
++        .Seq => {
++            let parts = u.tree.list(n.a)
++            for i in 0..parts.len() { if b.script || i + 1 == parts.len() { expr(mut b, u, parts[i], dst) } else { effect_into(mut b, u, parts[i], dst) } }
++        }
+         .Function | .Arrow => b.emit(CLOSURE, dst, b.first + n.a, 0)
+         .Class => compile_class(mut b, u, n.a, dst, NIL)
+         .SuperCall => {
+@@ -1105,7 +1117,7 @@ priv fn assignment(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) {
+         pattern(mut b, u, n.a, dst, false)
+         return
+     }
+-    let p = place(mut b, u, n.a)
++    let p = if u.tree.nodes[n.a].op is .Member && (n.op is .Update || preserves_locals(u, n.b, 12)) { direct_place(mut b, u, n.a) } else { place(mut b, u, n.a) }
+     if n.op is .Assign {
+         expr(mut b, u, n.b, dst)
+         infer_binding_name(mut b, u, n.a, n.b, dst)
+@@ -1431,7 +1443,7 @@ priv fn stmt(mut b: Builder, u: Unit, id: u32) {
+             loop {
+                 b.next = saved
+                 let r = b.reg()
+-                if b.script { b.load(0, UNDEFINED) }
++                no_completion(mut b)
+                 let other: Vec<u32> = []
+                 branch(mut b, u, at.a, r, false, mut other)
+                 stmt(mut b, u, at.b)
+@@ -1444,6 +1456,9 @@ priv fn stmt(mut b: Builder, u: Unit, id: u32) {
+             }
+             for end in ends { b.patch(end) }
+         }
++        .Return if !b.resumable && n.a != NIL && constant_return(constant_value(u, n.a)) != 0 => {
++            b.emit(RET, 0, constant_return(constant_value(u, n.a)), 0)
++        }
+         .Return | .Throw => {
+             let r = if n.a == NIL || b.async_gen { NIL } else { local_read(b, u, u.tree.nodes[n.a]) }
+             if r == NIL {
+@@ -1460,7 +1475,7 @@ priv fn stmt(mut b: Builder, u: Unit, id: u32) {
+             let r = b.reg()
+             expr(mut b, u, n.a, r)
+             b.emit(DYNAMIC, 1, r, 0)
+-            b.load(0, UNDEFINED)
++            no_completion(mut b)
+             b.scopes += 1
+             b.envs.push(NIL)
+             stmt(mut b, u, n.b)
+@@ -1529,7 +1544,7 @@ priv fn try_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
+     }
+     let outer = if n.c != NIL { b.tries += 1; b.jump(FINALLY, r) } else { NIL }
+     let handler = if n.b != NIL { b.tries += 1; b.jump(TRY, r) } else { NIL }
+-    b.load(0, UNDEFINED)
++    no_completion(mut b)
+     stmt(mut b, u, n.a)
+     if n.b != NIL {
+         b.tries -= 1
+@@ -1539,7 +1554,7 @@ priv fn try_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
+         let c = u.tree.nodes[n.b]
+         enter_scope(mut b, u, c.c)
+         if c.a != NIL { pattern(mut b, u, c.a, r, true) }
+-        b.load(0, UNDEFINED)
++        no_completion(mut b)
+         stmt(mut b, u, c.b)
+         leave_scope(mut b, u, c.c)
+         b.patch(end)
+@@ -1550,7 +1565,7 @@ priv fn try_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
+         b.emit(MOV, r, 0, 0)
+         b.load(r + 1, UNDEFINED)
+         b.patch(outer)
+-        b.load(0, UNDEFINED)
++        no_completion(mut b)
+         stmt(mut b, u, n.c)
+         b.emit(RESUME, r, 0, 0)
+     }
+@@ -1599,7 +1614,7 @@ priv fn finish_target(mut b: Builder) {
+ priv fn switch_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
+     let value = b.reg()
+     expr(mut b, u, n.a, value)
+-    b.load(0, UNDEFINED)
++    no_completion(mut b)
+     enter_scope(mut b, u, n.c)
+     hoist(mut b, u, n.c)
+     push_target(mut b, NIL, false)
+@@ -1724,7 +1739,7 @@ priv fn loop_stmt(mut b: Builder, u: Unit, n: js.ast.Node, label: u32) {
+         body = n.a
+         cond = n.b
+     }
+-    b.load(0, UNDEFINED)
++    no_completion(mut b)
+     let start = b.here()
+     let end = NIL
+     let ends: Vec<u32> = []
+@@ -1947,6 +1962,12 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
+             to.push(b.code.len().to_u32() - 2)
+             return
+         }
++        .Seq if !b.script => {
++            let parts = u.tree.list(n.a)
++            for i in 0..parts.len() - 1 { effect_into(mut b, u, parts[i], tmp) }
++            branch(mut b, u, parts[parts.len() - 1], tmp, when, mut to)
++            return
++        }
+         _ => {}
+     }
+     let from = local_read(b, u, n)
+@@ -1974,6 +1995,14 @@ priv fn into_local(mut b: Builder, u: Unit, id: u32, local: u32) -> bool {
+     true
+ }
+ 
++/// `effect` in the middle of an expression, where register 0 may hold a part of it: `free` holds nothing yet.
++priv fn effect_into(mut b: Builder, u: Unit, id: u32, free: u32) {
++    let before = b.sink
++    b.sink = free
++    effect(mut b, u, id)
++    b.sink = before
++}
++
+ /// An expression whose value nobody wants.
+ priv fn effect(mut b: Builder, u: Unit, id: u32) {
+     if !b.error.is_empty() { return }
+@@ -2005,9 +2034,9 @@ priv fn effect(mut b: Builder, u: Unit, id: u32) {
+         .Assign if u.tree.nodes[n.a].op is .Ident => {
+             let r = mutable_local(b, u, u.tree.nodes[n.a])
+             if r != NIL && into_local(mut b, u, n.b, r) { infer_binding_name(mut b, u, n.a, n.b, r) }
+-            else { expr(mut b, u, id, 0) }
++            else { expr(mut b, u, id, b.sink) }
+         }
+-        _ => { if !discarded(mut b, u, id) { expr(mut b, u, id, 0) } }
++        _ => { if !discarded(mut b, u, id) { expr(mut b, u, id, b.sink) } }
+     }
+     b.next = saved
+     b.depth -= 1
+@@ -2136,7 +2165,15 @@ priv fn preserves_locals(u: Unit, id: u32, budget: u32) -> bool {
+         }
+         return true
+     }
+-    if n.op is .Binary | .Index {
++    if n.op is .Binary | .Index | .And | .Or | .Coalesce {
++        return preserves_locals(u, n.a, budget - 1) && preserves_locals(u, n.b, budget - 1)
++    }
++    if n.op is .Unary { return preserves_locals(u, n.a, budget - 1) }
++    if n.op is .Cond {
++        return preserves_locals(u, n.a, budget - 1) && preserves_locals(u, n.b, budget - 1) && preserves_locals(u, n.c, budget - 1)
++    }
++    // `a.x = a.y = v` writes properties only.
++    if n.op is .Assign && (u.tree.nodes[n.a].op is .Member | .Index) {
+         return preserves_locals(u, n.a, budget - 1) && preserves_locals(u, n.b, budget - 1)
+     }
+     false
+@@ -2159,12 +2196,12 @@ priv fn discarded(mut b: Builder, u: Unit, id: u32) -> bool {
+             b.emit(STEP_LOCAL, r, 0, if n.flags & js.ast.F_DEC == 0 { 0 } else { 1 })
+             return true
+         }
+-        if !preserves_locals(u, n.b, 5) { return false }
++        if !preserves_locals(u, n.b, 12) { return false }
+         let rhs = binary_rhs(mut b, u, n.b)
+         b.emit_raw(BIN + (n.flags.to_u32() & 31), r, r, rhs)
+         return true
+     }
+-    if n.op is .Assign && (u.tree.nodes[n.a].op is .Member | .Index) && preserves_locals(u, n.b, 5) {
++    if n.op is .Assign && (u.tree.nodes[n.a].op is .Member | .Index) && preserves_locals(u, n.b, 12) {
+         let p = direct_place(mut b, u, n.a)
+         let src = local_read(b, u, u.tree.nodes[n.b])
+         if src == NIL {
+@@ -2207,7 +2244,7 @@ priv fn for_await(mut b: Builder, u: Unit, n: js.ast.Node, label: u32) {
+     expr(mut b, u, head.b, value)
+     let async = n.flags & js.ast.F_AWAIT != 0
+     b.emit(if async { ASYNC_ITER } else { ITER }, it, value, 0)
+-    b.load(0, UNDEFINED)
++    no_completion(mut b)
+     let start = b.here()
+     let end = if async {
+         b.emit(ASYNC_NEXT, value, it, 0)
+diff --git a/pkg/engine/js/fast_tests.blood b/pkg/engine/js/fast_tests.blood
+index 4b44e02..ade01b1 100644
+--- a/pkg/engine/js/fast_tests.blood
++++ b/pkg/engine/js/fast_tests.blood
+@@ -676,3 +676,27 @@ test "constructors size instances for the names they set, whatever happens to th
+     source.push("} let o=new Big; o=new Big; Object.keys(o).length+':'+o.p0+':'+o.p119+':'+o.p120+':'+o.p199")
+     verify_script(source, "200:0:119:120:199")?
+ }
++
++test "sequences and operands kept in place evaluate in order" {
++    verify_script("""
++        let log=[]; function out(x){log.push(x);return x}
++        function f(a,b){
++            a.n+(out(1),b);
++            let r=a.n+(out(2),out(3),b), t=(r+=1,a.n=a.m=r,a.n++,a.k?1:2);
++            if(out(4),a.n&1)r+='odd';else r+='even'; if((r+='!',t)===2)r+=t;
++            a.n=a?(a={n:7},a.n):0; a.n|=8; a.n-=(b=3,b); return [r,t,a.n,a.m,b].join('|')
++        }
++        let o={n:1}; f(o,5)+' '+[o.n,o.m,log.join('')].join()
++        """, "7even!2|2|12||3 7,7,1234")?
++}
++
++test "constants returned in one instruction pass finally, constructors, generators and tail calls" {
++    verify_script("""
++        function a(){return null} function b(){return} function c(){return!1} function d(){return!0} function e(){a()} function f(x){'use strict';a();return a(x)}
++        function g(){'use strict';d()} function h(){try{return null}finally{d()}} function i(){try{return!0}finally{return!1}} function* j(){yield 1;return null}
++        class A{constructor(){return void 0}} class B{constructor(){return null}} function k(){return'text'} function l(){return 0}
++        let it=j(); it.next(); [a(),b(),c(),d(),e(),f(),g(),h(),i(),it.next().value,new A instanceof A,new B instanceof B,k(),l()].map(String).join()
++        """, "null,undefined,false,true,undefined,null,undefined,null,false,null,true,true,text,0")?
++    // A script still has the value of its last statement.
++    verify_script("var r=[eval('1;if(0)2'),eval('3;while(0);'),eval('4;switch(1){}'),eval('5;try{}finally{}'),eval('6;try{7}finally{8}')]; r.map(String).join()", "undefined,undefined,undefined,undefined,7")?
++}
+diff --git a/pkg/engine/js/interpreter.blood b/pkg/engine/js/interpreter.blood
+index 2573d77..3bd29bc 100644
+--- a/pkg/engine/js/interpreter.blood
++++ b/pkg/engine/js/interpreter.blood
+@@ -842,6 +842,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
+             }
+             RET | EXIT | RESUME => {
+                 let v = rt.stack[dst]
++                if op == RET && b != 0 { v = Value { bits: (TAG_SPECIAL << 48) | (b - 1).to_u64() } }
+                 if op == RET && frame.flags == 0 && frame.window == NIL &&
+                     fi > entry && rt.handlers.len() == frame.handler {
+                     rt.top = base
+@@ -1433,7 +1434,7 @@ priv fn tail_return(code: [u32], at: u32, result: u32) -> bool {
+     let pc = at
+     for _ in 0..16 {
+         let w = code[pc]
+-        if w & 127 == RET { return (if w & 128 != 0 { code[pc+1] } else { w >> 8 & 255 }) == result }
++        if w & 127 == RET { return if w & 128 != 0 { code[pc+1] == result && code[pc+2] == 0 } else { w >> 8 & 255 == result && w >> 16 & 255 == 0 } }
+         if w & 127 != JMP { break }
+         let next = if w & 128 != 0 { code[pc+2] } else { w >> 16 & 255 }
+         if next <= pc { break }
+diff --git a/pkg/engine/js/scalar.blood b/pkg/engine/js/scalar.blood
+index be9075e..8adc2f4 100644
+--- a/pkg/engine/js/scalar.blood
++++ b/pkg/engine/js/scalar.blood
+@@ -75,6 +75,7 @@ priv fn scalar_copy(mut b: Builder, prefix: u32) -> u32 {
+             if op == BIN + 3 || op == BIN + 5 || op == BIN + 8 { return NIL }
+             if !scalar_reg(y, b.high) || z > 255 || (z < 128 && !scalar_reg(z, b.high)) { return NIL }
+         } else if op != RET { return NIL }
++        else if y != 0 { k = Q_STOP; y = 0 }
+         words[size] = k | (a << 8) | (y << 16) | (z << 24)
+         size += 1
+     }

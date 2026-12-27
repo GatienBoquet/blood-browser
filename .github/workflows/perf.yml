@@ -23,7 +23,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    strategy: { fail-fast: false, matrix: { part: [base, params, consts, bits, captured, copies, moves, all] } }
+    strategy: { fail-fast: false, matrix: { part: [base, copies, copies_consts, copies_moves, nobits, all] } }
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
@@ -46,7 +46,7 @@ jobs:
       - uses: actions/download-artifact@v7
         with: { path: perf/built, pattern: 'browser-*' }
       - run: |
-          chmod +x perf/built/*/blood-browser; cd perf; export NODE_ENV=production; parts="base params consts bits captured copies moves all"
+          chmod +x perf/built/*/blood-browser; cd perf; export NODE_ENV=production; parts="base copies copies_consts copies_moves nobits all"
           sed "s#new: process.env.NEW ??#...Object.fromEntries('$parts'.split(' ').map((p) => [p, join(here, 'built/browser-' + p + '/blood-browser')])), new: process.env.NEW ??#" bench.mjs > bench-parts.mjs
-          ROUNDS=15 node bench-parts.mjs base params consts bits captured copies moves all
+          ROUNDS=15 node bench-parts.mjs chromium base copies copies_consts copies_moves nobits all
           for i in 1 2 3 4 5; do for p in $parts; do BIN=$PWD/built/browser-$p/blood-browser ONLY=1 node rerender.mjs | grep new: | sed "s/new:/$p:/"; done; done | sort

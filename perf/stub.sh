@@ -3,7 +3,7 @@
 set -u
 cd "$(dirname "$0")/.."; root=$PWD; mkdir -p out
 (cd perf && npx esbuild warm.jsx --bundle --minify --jsx=automatic --define:process.env.NODE_ENV='"production"' --define:TURNS=101 --outfile=out/warm.js --log-level=error && echo ';result' >> out/warm.js)
-parts="base params consts bits captured copies moves all"
+parts="base copies copies_consts copies_moves nobits all"
 for p in $parts; do
   git worktree add -q /tmp/v/$p "$BASE" && (cd /tmp/v/$p && { [ $p = base ] || git apply "$root/perf/parts/$p.patch"; } && blood build jsbench.main -o "$root/out/$p" 2>&1 | tail -1)
 done

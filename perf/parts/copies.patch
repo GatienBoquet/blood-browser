@@ -1,5 +1,5 @@
 diff --git a/pkg/engine/js/bytecode.blood b/pkg/engine/js/bytecode.blood
-index 4908ef1..f0f7181 100644
+index 4908ef1..6ccf266 100644
 --- a/pkg/engine/js/bytecode.blood
 +++ b/pkg/engine/js/bytecode.blood
 @@ -299,6 +299,8 @@ struct Builder {
@@ -11,28 +11,32 @@ index 4908ef1..f0f7181 100644
      aliases: Vec<(u32, u32)> = []
      next: u32 = 5
      high: u32 = 5
-@@ -1032,7 +1034,10 @@ priv fn expr(mut b: Builder, u: Unit, id: u32, dst: u32) {
+@@ -1032,7 +1034,12 @@ priv fn expr(mut b: Builder, u: Unit, id: u32, dst: u32) {
                  b.patch(k)
              }
          }
 -        .Seq => { for x in u.tree.list(n.a) { expr(mut b, u, x, dst) } }
 +        .Seq => {
 +            let parts = u.tree.list(n.a)
-+            for i in 0..parts.len() { if b.script || i + 1 == parts.len() { expr(mut b, u, parts[i], dst) } else { effect_into(mut b, u, parts[i], dst) } }
++            let last = parts.len() - 1
++            for i in 0..last { if b.script { expr(mut b, u, parts[i], dst) } else { effect_into(mut b, u, parts[i], dst) } }
++            expr(mut b, u, parts[last], dst)
 +        }
          .Function | .Arrow => b.emit(CLOSURE, dst, b.first + n.a, 0)
          .Class => compile_class(mut b, u, n.a, dst, NIL)
          .SuperCall => {
-@@ -1105,7 +1110,7 @@ priv fn assignment(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) {
+@@ -1105,7 +1112,9 @@ priv fn assignment(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) {
          pattern(mut b, u, n.a, dst, false)
          return
      }
 -    let p = place(mut b, u, n.a)
-+    let p = if u.tree.nodes[n.a].op is .Member && (n.op is .Update || preserves_locals(u, n.b, 12)) { direct_place(mut b, u, n.a) } else { place(mut b, u, n.a) }
++    // The object may stay in its variable unless the value assigns to variables.
++    let stays = u.tree.nodes[n.a].op is .Member && (n.op is .Update || preserves_locals(u, n.b, 12))
++    let p = if stays { direct_place(mut b, u, n.a) } else { place(mut b, u, n.a) }
      if n.op is .Assign {
          expr(mut b, u, n.b, dst)
          infer_binding_name(mut b, u, n.a, n.b, dst)
-@@ -1947,6 +1952,12 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
+@@ -1947,6 +1956,12 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
              to.push(b.code.len().to_u32() - 2)
              return
          }
@@ -45,7 +49,7 @@ index 4908ef1..f0f7181 100644
          _ => {}
      }
      let from = local_read(b, u, n)
-@@ -1974,6 +1985,14 @@ priv fn into_local(mut b: Builder, u: Unit, id: u32, local: u32) -> bool {
+@@ -1974,6 +1989,14 @@ priv fn into_local(mut b: Builder, u: Unit, id: u32, local: u32) -> bool {
      true
  }
  
@@ -60,7 +64,7 @@ index 4908ef1..f0f7181 100644
  /// An expression whose value nobody wants.
  priv fn effect(mut b: Builder, u: Unit, id: u32) {
      if !b.error.is_empty() { return }
-@@ -2005,9 +2024,9 @@ priv fn effect(mut b: Builder, u: Unit, id: u32) {
+@@ -2005,9 +2028,9 @@ priv fn effect(mut b: Builder, u: Unit, id: u32) {
          .Assign if u.tree.nodes[n.a].op is .Ident => {
              let r = mutable_local(b, u, u.tree.nodes[n.a])
              if r != NIL && into_local(mut b, u, n.b, r) { infer_binding_name(mut b, u, n.a, n.b, r) }
@@ -72,7 +76,7 @@ index 4908ef1..f0f7181 100644
      }
      b.next = saved
      b.depth -= 1
-@@ -2136,7 +2155,15 @@ priv fn preserves_locals(u: Unit, id: u32, budget: u32) -> bool {
+@@ -2136,7 +2159,15 @@ priv fn preserves_locals(u: Unit, id: u32, budget: u32) -> bool {
          }
          return true
      }
@@ -89,7 +93,7 @@ index 4908ef1..f0f7181 100644
          return preserves_locals(u, n.a, budget - 1) && preserves_locals(u, n.b, budget - 1)
      }
      false
-@@ -2159,12 +2186,12 @@ priv fn discarded(mut b: Builder, u: Unit, id: u32) -> bool {
+@@ -2159,12 +2190,12 @@ priv fn discarded(mut b: Builder, u: Unit, id: u32) -> bool {
              b.emit(STEP_LOCAL, r, 0, if n.flags & js.ast.F_DEC == 0 { 0 } else { 1 })
              return true
          }
