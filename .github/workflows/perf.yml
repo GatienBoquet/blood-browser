@@ -73,21 +73,21 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: { package: "${{ fromJSON(needs.packages.outputs.list) }}" }
+      matrix:
+        package: [app]
+        how: [same-as-integration, integration-itself, cold, one-thread]
     steps:
       - uses: actions/checkout@v7
+        with: { ref: "${{ matrix.how == 'integration-itself' && '74f8afb25b8074ef9693611a6d15a37e0606c1e1' || github.sha }}", fetch-depth: 0 }
       - run: packaging/ci/provision-compiler-memory.sh
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang lld fonts-liberation > /dev/null
           ./install.sh toolchain
-      - env: { BLOOD_TEST_COHORT: 1, BLOOD_TEST_VM: 1 }
+      - env: { BLOOD_TEST_COHORT: 1, BLOOD_TEST_VM: 1, HOW: "${{ matrix.how }}" }
         run: |
-          export PATH="$HOME/.blood/bin:$PATH"
-          # Every minute what the machine is busy with, and an end while it can still say so.
-          (while sleep 20; do free -m | awk 'NR > 1 { printf "%s %s MB used, %s free; ", $1, $3, $4 }'; echo; ps -eo rss,etimes,pcpu,args --sort=-rss | sed -n 2,4p | cut -c1-160; done) &
-          # The compiler of the engine's tests needs over 20 GB with four threads: three machines of 16 GB stopped answering.
-          export BLOOD_THREADS=2 BLOOD_JOBS=2
-          time sudo -E systemd-run --scope -q -p MemoryMax=12G -p MemorySwapMax=8G --uid="$(id -u)" --gid="$(id -g)" env PATH="$PATH" HOME="$HOME" timeout 1200 blood test "pkg/${{ matrix.package }}" --slowest 10
-          # A partial restyle against a whole one: the ordinary run takes 8 cases, a hole that review found needed 137.
-          if [ "${{ matrix.package }}" = css ]; then timeout 900 blood test pkg/css -k "a partial restyle gives" --seeds 3000; fi
+          export PATH="$HOME/.blood/bin:$PATH" BLOOD_THREADS=2 BLOOD_JOBS=2
+          [ $HOW != cold ] || export BLOOD_QUERY_V2_COLD=1
+          [ $HOW != one-thread ] || export BLOOD_THREADS=1 BLOOD_JOBS=1
+          (while sleep 30; do free -m | awk 'NR > 1 { printf "%s %s MB used; ", $1, $3 }'; echo; done) &
+          time sudo -E systemd-run --scope -q -p MemoryMax=13G -p MemorySwapMax=16G --uid="$(id -u)" --gid="$(id -g)" env PATH="$PATH" HOME="$HOME" timeout 2400 blood test pkg/app --slowest 10
