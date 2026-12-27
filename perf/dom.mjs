@@ -8,7 +8,9 @@ import { renderToString } from 'react-dom/server';
 import { chromium } from 'playwright';
 const { App } = await import('./out/ssr.mjs');
 const js = readFileSync('out/app.js');
-const css = readFileSync('bench.mjs', 'utf8').match(/const css = '([^']*)'/)[1];
+// RICH=1: Bootstrap and what table styles usually say, beside the few rules of the benchmark.
+const css = readFileSync('bench.mjs', 'utf8').match(/const css = '([^']*)'/)[1] + (process.env.RICH ? readFileSync('node_modules/bootstrap/dist/css/bootstrap.min.css', 'utf8')
+  + 'tbody>tr:nth-of-type(odd)>*{background:#f8f8f8}tbody tr:last-child td{border-bottom:0}td:first-child .tag,tr:first-child td{font-weight:600}tr:hover td{color:#111}' : '');
 const html = [1, 2, 3, 4].map((n) => `<!doctype html><title>${n}</title><link rel=stylesheet href=/app.css><body data-page=${n}><div id=root>${renderToString(createElement(App, { page: String(n) }))}</div><script src=/app.js></script>`);
 const server = createServer((q, r) => {
   const [type, body] = q.url === '/app.js' ? ['text/javascript', js] : q.url === '/app.css' ? ['text/css', css] : ['text/html', html[q.url.slice(5) - 1] ?? ''];
@@ -50,7 +52,7 @@ const loops = Number(process.env.LOOPS ?? 60);
 for (const [name, run] of Object.entries(cases)) {
   for (let i = 0; i < 4; i++) await run(i, (_, f) => f());
   let perf;
-  if (process.env.PERF) { perf = spawn('perf', ['record', '-a', '-F', '5000', '-g', '-o', `out/${name.replaceAll(' ', '-')}.data`], { stdio: 'ignore' }); await new Promise((r) => setTimeout(r, 1000)); }
+  if (process.env.PERF) { perf = spawn('perf', ['record', '-a', '-F', '5000', '-g', '-o', `out/${name.replaceAll(' ', '-')}${process.env.RICH ? '-rich' : ''}.data`], { stdio: 'ignore' }); await new Promise((r) => setTimeout(r, 1000)); }
   const t = performance.now();
   for (let i = 0; i < loops; i++) await run(i, perf ? (_, f) => f() : step);
   console.log(`${name}: ${((performance.now() - t) / loops).toFixed(1)} ms`);
