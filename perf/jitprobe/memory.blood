@@ -1,0 +1,49 @@
+namespace jitprobe
+
+@derive(Copy) @repr(C)
+pub struct Word { pub bits: u64 }
+@derive(Copy) @repr(C)
+pub struct Ctx { pub pc: u64, pub fuel: i64, pub helper: u64 }
+
+pub shareable extern service Native {
+    @target(os: "linux")
+    fn mmap(hint: u64, bytes: u64, prot: i32, flags: i32, fd: i32, off: u64) -> u64 = "mmap";
+    @target(os: "linux")
+    fn mprotect(at: u64, bytes: u64, prot: i32) -> i32 = "mprotect";
+    @target(os: "linux")
+    fn munmap(at: u64, bytes: u64) -> i32 = "munmap";
+    @indirect fn number(fp: u64) -> u64;
+    @indirect fn run(fp: u64, mut ctx: Ctx, @ptr mut stack: [Word], @ptr heap: [u64]) -> u64;
+}
+
+extern service Address {
+    @c_symbol("jitprobe_helper")
+    fn helper() -> std.ffi.CFn<fn(u64) -> u64>;
+}
+
+@c_fn("jitprobe_helper")
+fn helper(x: u64) -> u64 { x * 3 }
+
+/// Writes `code` in fresh pages, then makes them executable and no longer writable.
+@export("jitprobe_place")
+pub fn place(code: [u8]) -> u64 {
+    provide { std.Unsafe } { provide { Native } {
+        let at = Native.mmap(0, 4096, 3, 0x22, -1, 0)
+        assert at < 0xFFFF_FFFF_FFFF_F000
+        let p = std.ffi.MutPtr.from_raw<u8>(at)
+        for i in 0..code.len { p.write_at(i, code[i]) }
+        assert Native.mprotect(at, 4096, 5) == 0
+        at
+    } }
+}
+
+@export("jitprobe_number")
+pub fn number(at: u64) -> u64 { provide { std.Unsafe } { provide { Native } { Native.number(at) } } }
+
+@export("jitprobe_run")
+pub fn run(at: u64, mut ctx: Ctx, mut stack: [Word], heap: [u64]) -> u64 {
+    provide { std.Unsafe } { provide { Native, Address } {
+        ctx.helper = Address.helper().raw()
+        Native.run(at, mut ctx, mut stack, heap)
+    } }
+}
