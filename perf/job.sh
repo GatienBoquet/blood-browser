@@ -7,10 +7,11 @@ sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 > /dev/null
 BIN=${BIN:-$(ls node_modules/@context-dot-dev/*linux*/bin/blood-browser | head -1)}
 file "$BIN"; nm "$BIN" 2>/dev/null | wc -l
 export NODE_ENV=production BIN
+PROFILE=out/rerender.data node rerender.mjs
 node prof.mjs
 for f in out/*.data; do
   echo "=== $f"
   timeout 200 perf report --no-inline -g none -i "$f" --no-children --sort comm,dso --stdio 2>/dev/null | grep -v '^#' | head -12
-  timeout 200 perf report --no-inline -g none -i "$f" --comm blood-browser --no-children --sort symbol --stdio 2>/dev/null | grep -v '^#' | grep -v '^$' | head -90
+  timeout 200 perf report --no-inline -g none -i "$f" --no-children --dso blood-browser --sort symbol --stdio 2>/dev/null | grep -v '^#' | grep -v '^$' | head -90
 done
 rm -f out/*.data.old
