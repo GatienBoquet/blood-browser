@@ -46,9 +46,14 @@ async function open(kind) {
     const before = children(); const browser = await chromium.launch({ args: more[kind] ?? [] }); const pid = children().find((p) => !before.includes(p));
     return { browser, pid, close: () => {} };
   }
-  const port = 20000 + Math.floor(Math.random() * 20000);
-  const p = spawn(program[kind], ['serve', '--cdp', '--port', String(port), ...more[kind] ?? []], { stdio: 'ignore' });
-  for (let i = 0; ; i++) { try { await fetch(`http://127.0.0.1:${port}/json/version`); break; } catch (e) { if (i > 2000) throw e; await new Promise((r) => setTimeout(r, 2)); } }
+  // Below the ports that the system gives to outgoing connections (32768 and up): one of those may be in use.
+  const port = 20000 + Math.floor(Math.random() * 12000);
+  const p = spawn(program[kind], ['serve', '--cdp', '--port', String(port), ...more[kind] ?? []], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let said = ''; p.stderr.on('data', (d) => { said = (said + d).slice(-2000); });
+  for (let i = 0; ; i++) {
+    try { await fetch(`http://127.0.0.1:${port}/json/version`); break; }
+    catch (e) { if (i > 2000 || p.exitCode !== null || p.signalCode) throw new Error(`${kind} doesn't start on port ${port}: exit ${p.exitCode ?? p.signalCode}, ${said}`, { cause: e }); await new Promise((r) => setTimeout(r, 2)); }
+  }
   return { browser: await chromium.connectOverCDP(`http://127.0.0.1:${port}`), pid: p.pid, close: () => p.kill() };
 }
 const cases = {
