@@ -7,6 +7,7 @@ on:
     branches: ['perf/**']
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: perf-${{ github.ref }}
   cancel-in-progress: true
@@ -21,53 +22,30 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: profile, path: perf/out/, if-no-files-found: ignore }
-  # This branch, and main without its change.
-  build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix: { which: [new, main] }
-    steps:
-      - uses: actions/checkout@v7
-        with: { fetch-depth: 0 }
-      - if: matrix.which == 'main'
-        run: git checkout -q 6a7821737678acbe876a596810fd1e178767238e
-      - run: packaging/ci/provision-compiler-memory.sh
-      - run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq clang lld fonts-liberation binutils > /dev/null
-          echo "BLOOD_SYSROOT=$(packaging/glibc/sysroot.sh x64 "$RUNNER_TEMP/sysroot")" >> "$GITHUB_ENV"
-          echo "BLOOD_CC=$PWD/packaging/glibc/clang" >> "$GITHUB_ENV"
-      - run: export BLOOD_QUERY_V2_COLD=1; time ./install.sh build --prefix "$PWD/perf-out"
-      - uses: actions/upload-artifact@v7
-        with: { name: "blood-browser-${{ matrix.which }}", path: perf-out/bin/blood-browser }
   cdp:
-    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      matrix: { which: [new, main] }
+      matrix: { include: [{ which: new, run: "52072466527" }, { which: main, run: "52072462225" }] }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with: { name: "blood-browser-${{ matrix.which }}", path: bin }
+        with: { name: "blood-browser-${{ matrix.which }}", path: bin, github-token: "${{ github.token }}", run-id: "${{ matrix.run }}" }
       - run: sudo apt-get update -qq; sudo apt-get install -y -qq fonts-liberation > /dev/null; chmod +x bin/blood-browser; npm ci --prefix tests/cdp
       - run: node tests/smoke/smoke.mjs bin/blood-browser --js
       - if: always()
         run: node tests/cdp/run.mjs --browser bin/blood-browser --jobs 3
   compare:
-    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
       - run: bash perf/setup.sh && npm install --silent --prefix perf/rich bootstrap@5.3.3
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with: { name: blood-browser-new, path: perf/new }
+        with: { name: blood-browser-new, path: perf/new, run-id: 52072466527, github-token: "${{ github.token }}" }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with: { name: blood-browser-main, path: perf/main }
+        with: { name: blood-browser-main, path: perf/main, run-id: 52072462225, github-token: "${{ github.token }}" }
       - run: chmod +x perf/*/blood-browser; NODE_ENV=production node perf/rich.mjs chromium stock main new
   packages:
     if: contains(github.event.head_commit.message, '[test]')
