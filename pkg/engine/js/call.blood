@@ -7,6 +7,12 @@ pub struct Func {
     pub ctor: bool, pub strict: bool
     pub kind: js.ast.FuncKind
     pub generator: bool, pub async_fn: bool
+    /// The realm of its unit.
+    pub realm: u32
+    /// How a call may enter it without `push_frame`: `WAY_*`.
+    pub way: u8
+    /// Has one of the summaries `leaf`, `expression` and `scalar`.
+    pub short: bool = false
     /// Initial contiguous ARG instructions that frame setup can copy directly.
     pub prefix: u8 = 0
     pub leaf: u32 = 0
@@ -21,6 +27,15 @@ pub struct Func {
     /// Name of the captured `this` of a derived constructor, or NIL.
     pub this_name: u32 = NIL
 }
+/// Constructors, generators and async functions need everything `push_frame` does.
+priv const WAY_FULL: u8 = 0
+/// Takes any receiver as it is, or, being sloppy, only an object.
+priv const WAY_ANY: u8 = 1
+priv const WAY_OBJECT: u8 = 2
+/// Has no receiver of its own.
+priv const WAY_ARROW: u8 = 3
+priv const WAY_MODULE_ARROW: u8 = 4
+
 pub struct Unit {
     pub reusable: bool = false
     pub compiled: u32 = 0
