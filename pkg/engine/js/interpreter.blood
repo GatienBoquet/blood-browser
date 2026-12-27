@@ -355,6 +355,9 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     19 => Value.bool(left >= right)
                     _ => EMPTY
                 }
+            } else if k >= 14 && k < 16 && (x.bits == y.bits || (x.bits ^ y.bits) >> 48 != 0) {
+                // The same thing, or things of different types.
+                result = Value.bool((x.bits == y.bits) == (k == 14))
             } else if k >= 12 && k < 16 { result = quick_equal(rt, k, x, y) }
             if result.is_empty() {
                 rt.frames[fi].pc = pc
@@ -494,6 +497,19 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                 if rt.stack[dst].is_nullish() { rt.frames[fi].pc = pc; fail rt.type_error("Cannot destructure null or undefined") }
             }
             RARE => {
+                if (ins >> 8) & 255 == SWITCH {
+                    let x = rt.stack[dst]
+                    if x.is_double() || x.is_bigint() || (x.is_string() && rt.heap[x.ix()] & HF_ATOM == 0) { pc += (c + 1) * 2; continue }
+                    // Everything else is strictly equal only to itself.
+                    let i = case_hash(x.bits) & c
+                    loop {
+                        let constant = rt.code[pc + i * 2]
+                        if constant == NIL { pc = b; break }
+                        if rt.consts[constant].bits == x.bits { pc = rt.code[pc + i * 2 + 1]; break }
+                        i = (i + 1) & c
+                    }
+                    continue
+                }
                 rt.frames[fi].pc = pc
                 slow_op(mut rt, frame, (ins >> 8) & 255, dst, b, c)?
             }
