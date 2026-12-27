@@ -1,5 +1,6 @@
 // node perf/bench.mjs chromium stock new: the same Playwright work on each browser, in turn, five rounds.
-// "ms" is what a test waits for; "cpu" is processor time of the browser's processes.
+// "ms" is what a test waits for; "cpu" is processor time of the browser's processes, in ticks of 10 ms:
+// ratios count at least one tick.
 import { spawn } from 'node:child_process';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -35,8 +36,12 @@ function cpu(root) {
   do { n = mine.size; for (const p of all) if (mine.has(p.up)) mine.add(p.pid); } while (mine.size !== n);
   return all.filter((p) => mine.has(p.pid)).reduce((s, p) => s + p.t, 0) * 10;
 }
+const children = () => readdirSync('/proc').filter((p) => /^\d+$/.test(p)).filter((p) => { try { const s = readFileSync(`/proc/${p}/stat`, 'utf8'); return +s.slice(s.lastIndexOf(')') + 2).split(' ')[1] === process.pid; } catch { return false; } }).map(Number);
 async function open(kind) {
-  if (kind === 'chromium') { const s = await chromium.launchServer(); return { browser: await chromium.connect(s.wsEndpoint()), pid: s.process().pid, close: () => s.close() }; }
+  if (kind === 'chromium') { // launch(), as tests do: launchServer() would add a hop that the others don't have
+    const before = children(); const browser = await chromium.launch(); const pid = children().find((p) => !before.includes(p));
+    return { browser, pid, close: () => {} };
+  }
   const port = 20000 + Math.floor(Math.random() * 20000);
   const p = spawn(program[kind], ['serve', '--cdp', '--port', String(port)], { stdio: 'ignore' });
   for (let i = 0; ; i++) { try { await fetch(`http://127.0.0.1:${port}/json/version`); break; } catch (e) { if (i > 2000) throw e; await new Promise((r) => setTimeout(r, 2)); } }
@@ -69,7 +74,7 @@ for (let r = 0; r < rounds; r++) for (const kind of r % 2 ? [...kinds].reverse()
 }
 const median = (l, k) => { const s = l.map((x) => x[k]).sort((a, b) => a - b); return s[s.length >> 1]; };
 const lines = [`| ms (cpu ms), median of ${rounds} | ${kinds.join(' | ')} | ${kinds.slice(1).map((k) => `${k} vs ${kinds[0]}: ms, cpu`).join(' | ')} |`, `|---|${kinds.map(() => '--:|').join('')}${kinds.slice(1).map(() => '--:|').join('')}`];
-for (const [name, by] of Object.entries(got)) lines.push(`| ${name} | ${kinds.map((k) => by[k] ? `${median(by[k], 'ms').toFixed(1)} (${median(by[k], 'cpu').toFixed(1)})` : 'failed').join(' | ')} | ${kinds.slice(1).map((k) => by[k] && by[kinds[0]] ? `${(median(by[kinds[0]], 'ms') / median(by[k], 'ms')).toFixed(1)}x, ${(median(by[kinds[0]], 'cpu') / Math.max(median(by[k], 'cpu'), 0.1)).toFixed(1)}x` : '-').join(' | ')} |`);
+for (const [name, by] of Object.entries(got)) lines.push(`| ${name} | ${kinds.map((k) => by[k] ? `${median(by[k], 'ms').toFixed(1)} (${median(by[k], 'cpu').toFixed(1)})` : 'failed').join(' | ')} | ${kinds.slice(1).map((k) => by[k] && by[kinds[0]] ? `${(median(by[kinds[0]], 'ms') / median(by[k], 'ms')).toFixed(1)}x, ${(median(by[kinds[0]], 'cpu') / Math.max(median(by[k], 'cpu'), name.startsWith('start') ? 10 : 10 / loops)).toFixed(1)}x` : '-').join(' | ')} |`);
 for (const [k, v] of Object.entries(failed)) lines.push(`\nFAILED ${k}: ${v.length} times, ${v[0]}`);
 console.log(lines.join('\n')); writeFileSync(join(here, 'out/bench.json'), JSON.stringify({ got, failed }, null, 1));
 if (process.env.GITHUB_STEP_SUMMARY) writeFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
