@@ -71,7 +71,11 @@ priv fn link_unit(mut rt: Runtime, move tree: js.ast.Program, name0: str) -> u32
         let f = tree.funcs[i]
         let ctor = i != 0 && !f.is_async && !f.is_generator && (f.kind is .Normal | .ClassConstructor | .DerivedConstructor)
         rt.funcs.push(Func {
-            unit, index: i.to_u32(), start: NIL, end: 0, regs: 0, ctor, strict: f.strict
+            unit, index: i.to_u32(), start: NIL, end: 0, regs: 0, ctor, strict: f.strict, realm: rt.realm
+            way: if f.is_async || f.is_generator { WAY_FULL }
+                else if f.kind is .Arrow { if tree.is_module { WAY_MODULE_ARROW } else { WAY_ARROW } }
+                else if !(f.kind is .Normal | .Method) { WAY_FULL }
+                else if f.strict { WAY_ANY } else { WAY_OBJECT }
             kind: f.kind, generator: f.is_generator, async_fn: f.is_async
         })
     }
@@ -737,7 +741,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                 let kind = if f.is_object() { (rt.heap[f.ix()] >> 32).to_u8() } else { 0 }
                 if kind == CLASS_FUNCTION {
                     let n = rt.heap[f.ix() + 2].to_u32()
-                    if op != NEW && rt.units[rt.funcs[n].unit].realm == rt.realm && (rt.funcs[n].leaf != 0 || rt.funcs[n].expression.op != 0) &&
+                    if op != NEW && rt.funcs[n].short && rt.funcs[n].realm == rt.realm && (rt.funcs[n].leaf != 0 || rt.funcs[n].expression.op != 0) &&
                         fi < 16383 && rt.top.to_u64() + rt.funcs[n].regs.to_u64() <= rt.max_stack {
                         let from = (base + b + 2).to_u64()
                         let v = if rt.funcs[n].leaf != 0 {
@@ -745,7 +749,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                         } else { inline_expr(mut rt, n, f, base + b, c) }
                         if !v.is_empty() { rt.stack[dst] = v; continue }
                     }
-                    if op != NEW && rt.funcs[n].scalar != 0 && rt.units[rt.funcs[n].unit].realm == rt.realm {
+                    if op != NEW && rt.funcs[n].short && rt.funcs[n].scalar != 0 && rt.funcs[n].realm == rt.realm {
                         let v = scalar_call(mut rt, f, n, base + b + 2, c)?
                         if !v.is_empty() { rt.stack[dst] = v; continue }
                     }
@@ -762,31 +766,37 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     } else {
                         let top = rt.top
                         let args = base + b
-                        // A hot method call with an object receiver needs no
-                        // boxing, constructor, activation or stack growth.
+                        // A plain call needs no boxing, constructor, activation or stack growth.
                         // Publish the full frame before running any bytecode.
+                        let way = rt.funcs[n].way
+                        let start = rt.funcs[n].start
+                        let first_site = rt.funcs[n].first_site
+                        let prefix = rt.funcs[n].prefix.to_u32()
                         let end = top.to_u64() + rt.funcs[n].regs.to_u64()
-                        if op != NEW && rt.funcs[n].start != NIL && fi < 15999 &&
+                        let this = rt.stack[args + 1]
+                        if op != NEW && way != WAY_FULL && start != NIL && fi < 15999 &&
                             end <= rt.max_stack && end <= rt.stack.len() &&
-                            rt.units[rt.funcs[n].unit].realm == rt.realm &&
-                            !rt.funcs[n].async_fn && !rt.funcs[n].generator &&
-                            (rt.funcs[n].kind is .Normal | .Method) &&
-                            (rt.funcs[n].strict || rt.stack[args+1].is_object()) {
-                            let copied = std.num.min(rt.funcs[n].prefix.to_u32(), c)
+                            rt.funcs[n].realm == rt.realm && (way != WAY_OBJECT || this.is_object()) {
+                            // As in `push_frame`: what an arrow finds here belongs to its script or module.
+                            if way == WAY_ARROW { this = rt.global() } else if way == WAY_MODULE_ARROW { this = UNDEFINED }
+                            let copied = std.num.min(prefix, c)
                             rt.stack[top] = UNDEFINED
                             rt.stack[top+1] = Value { bits: rt.heap[f.ix()+3] }
-                            rt.stack[top+2] = rt.stack[args+1]
+                            rt.stack[top+2] = this
                             rt.stack[top+3] = f
                             rt.stack[top+4] = UNDEFINED
                             for i in 0u32..copied { rt.stack[top+5+i] = rt.stack[args+2+i] }
                             rt.top = end.to_u32()
-                            frame = Frame { pc:rt.funcs[n].start+copied, base:top,
-                                first_site:rt.funcs[n].first_site, func:n, dst, argc:c, args:args+2,
-                                handler:rt.handlers.len().to_u32(), flags:0, realm:rt.realm, new_target:UNDEFINED }
-                            rt.frames.push(frame)
+                            let handler = rt.handlers.len().to_u32()
+                            // Made twice on purpose: to copy the one just made, the processor has to wait until its
+                            // small parts have reached memory. That showed in profiles.
+                            rt.frames.push(Frame { pc: start + copied, base: top, first_site, func: n, dst, argc: c, args: args + 2,
+                                handler, flags: 0, realm: rt.realm, new_target: UNDEFINED })
+                            frame = Frame { pc: start + copied, base: top, first_site, func: n, dst, argc: c, args: args + 2,
+                                handler, flags: 0, realm: rt.realm, new_target: UNDEFINED }
                             fi += 1
                             base = top
-                            pc = frame.pc
+                            pc = start + copied
                             continue
                         }
                         push_frame(mut rt, args, c, target, dst)?

@@ -609,3 +609,19 @@ test "a cached typed array length follows its buffer and any replaced getter" {
     verify_script("${read}class T extends Uint8Array{get length(){return super.length*2}};[read(new Uint8Array(4)),read(new T(4)),read([1,2]),read('abc')].join()", "4,8,2,3")?
     verify_script("${read}let a=new Uint8Array(4),b=new Uint8Array(4),c=new Uint8Array(4),r=[read(a)];Object.setPrototypeOf(a,[1,2]);Object.setPrototypeOf(b,function(x,y,z){});Object.setPrototypeOf(c,null);r.push(read(a),read(b),read(c));r.join()", "4,2,3,")?
 }
+
+test "plain calls keep receivers, arguments, realms and limits" {
+    verify_script("""
+        let o={x:1,strict(){'use strict';return this},sloppy(){return typeof this+(this===globalThis)},arrow(a,b){return (()=>[this.x,a,b,arguments.length].join())()}};
+        function sloppy(){return typeof this+(this===globalThis)} function strict(){'use strict';return this} let top=()=>this===globalThis;
+        function run(){let f=o.sloppy,g=o.strict,s=5; Number.prototype.own=function(){return typeof this}; Number.prototype.same=function(){'use strict';return typeof this};
+            return [o.strict()===o,g(),f(),sloppy(),strict(),top(),s.own(),s.same(),o.arrow(2),o.arrow(1,2,3),((a,b,c)=>a+'/'+b+'/'+c)(1,2)].map(String).join(' ')}
+        run()+(run()===run())
+        """, "true undefined objecttrue objecttrue undefined true object number 1,2,,1 1,1,2,3 1/2/undefinedtrue")?
+    verify_script("""
+        let depth=0, down=()=>{depth++;down()}, caught=0; for(let i=0;i<2;i++){try{down()}catch(e){caught+=e instanceof RangeError}}
+        let make=n=>n?()=>make(n-1):()=>{throw n}, last; try{make(3)()()()()}catch(e){last=e}
+        class A{constructor(){this.v=1}get(){return this?.v}} let get=new A().get; [caught,depth>100,last,new A().get(),(0,get)()].join()
+        """, "2,true,0,1,")?
+    verify_module("const top=()=>this; function run(){return String(top())} globalThis.out=run()+run()", "undefinedundefined")?
+}
