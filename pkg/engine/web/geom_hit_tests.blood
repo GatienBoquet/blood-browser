@@ -45,3 +45,18 @@ test "hit testing uses flat-tree inertness and modal dialogs escape inherited in
     let _ = p.evaluate("d.inert=true")?
     assert p.evaluate("document.elementFromPoint(innerWidth/2,innerHeight/2).id")? != "\"ok\""
 }
+
+test "a point finds what sticks out of boxes that are elsewhere" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { width: 300.0, height: 200.0, scripts: true, visuals: false })
+    defer p.close()
+    // Out of a box without a size, through several levels, and as text.
+    assert at_point(mut p, "<div style='width:0;height:0'><div style='width:5px;height:5px'><div id=b style='margin:60px 0 0 90px;width:50px;height:20px'></div></div></div>", 100, 70) == "\"b\""
+    assert at_point(mut p, "<div style='height:0;font-size:40px'><span id=b>xxxxxxxx</span></div>", 30, 20) == "\"b\""
+    assert at_point(mut p, "<div style='height:0'><b id=b style='float:right;width:50px;height:80px'></b></div>", 270, 60) == "\"b\""
+    assert at_point(mut p, "<div style='height:0'>x<span style='display:inline-block;width:0;height:0'><div id=b style='margin:70px 0 0 80px;width:50px;height:20px'></div></span></div>", 110, 95) == "\"b\""
+    // Scrolled into view, and moved by a transform.
+    assert at_point(mut p, "<div id=s style='width:100px;height:50px;overflow:scroll'><div style='height:400px'></div><div id=b style='height:50px'></div></div><script>s.scrollTop=400</script>", 20, 20) == "\"b\""
+    assert at_point(mut p, "<div style='width:100px;height:0;transform-origin:0 0;transform:translate(100px,50px) scale(2)'><div style='height:0'><div id=b style='width:20px;height:20px'></div></div></div>", 135, 85) == "\"b\""
+    // The last row of many, behind the table's own box.
+    assert at_point(mut p, "<div style='height:10px'><table style='border-spacing:0;margin-top:-880px'><script>for(let i=0;i<50;i++)document.write('<tr><td id=c'+i+' style=padding:0;height:20px;width:100px></td></tr>')</script></table></div>", 50, 110) == "\"c49\""
+}
