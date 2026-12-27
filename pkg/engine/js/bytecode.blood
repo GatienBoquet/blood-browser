@@ -490,7 +490,9 @@ priv fn names_set(code: [u32], sites: [Site]) -> u8 {
         i += if wide { 4 } else { 1 }
         if ins & 127 != PUT || object != 2 { continue }
         let key = sites[site].key.bits
-        if keys[0..n].contains(key) { continue }
+        let known = false
+        for j in 0..n { if keys[j] == key { known = true; break } }
+        if known { continue }
         keys[n] = key
         n += 1
         if n == 120 { break }
