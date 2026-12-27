@@ -270,3 +270,22 @@ test "a faster screen changes how often a page draws, not how long an animation 
     // Every frame shows the animation further on: what compares two of them sees that it moves.
     assert p.evaluate("lefts.slice(2, 9).every((x, i, all) => !i || x > all[i - 1])")? == "true"
 }
+
+test "a document after a navigation gets its first frame at once and time goes on from the last one" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<!doctype html><body>one", "https://example.test/one")
+    p.wait(.Load, 2000)?
+    p.execute("var at = 0; requestAnimationFrame(t => { at = performance.timeOrigin + t })")?
+    p.wait(.Function("at"), 2000)?
+    let last = std.num.parse_f64(p.evaluate("at")?)?
+    // What the old document drew, whenever that was, takes no tick from the new one.
+    p.host.scheduler.ticks.insert(p.host.at, now() + 1_000_000_000)
+    let _ = p.set_content("<!doctype html><body>two", "https://example.test/two")
+    p.wait(.Load, 2000)?
+    p.execute("var stamps = []; requestAnimationFrame(function f(t) { stamps.push(performance.timeOrigin + t); if (stamps.length < 4) requestAnimationFrame(f) })")?
+    assert next_due(p.host, std.u64.MAX) <= now()
+    p.wait(.Function("stamps.length == 4"), 2000)?
+    assert std.num.parse_f64(p.evaluate("stamps[0]")?)? >= last
+    assert p.evaluate("stamps.every((t, i) => !i || t > stamps[i - 1])")? == "true"
+}
