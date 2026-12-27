@@ -1,12 +1,9 @@
 #!/bin/bash
-# How often the navigation timing case fails without the idle frame (open-prs) and with it (integrated build 1).
-set -u
+# Integrated build 5 ("new") and build 6, which adds the syntax cache ("option"), on one machine.
+set -eu
 cd "$(dirname "$0")/.."
+export NODE_ENV=production
 sudo apt-get install -y -qq fonts-liberation > /dev/null
-git fetch -q --depth 1 origin perf/integration && git checkout -q FETCH_HEAD -- tests/cdp
-(cd tests/cdp && npm ci --silent)
-for run in 52064854626 52066674593; do gh run download $run -n blood-browser -D perf/run-$run; chmod +x perf/run-$run/blood-browser; done
-for b in $PWD/perf/run-*/blood-browser; do
-  echo "== $b"
-  for i in $(seq 60); do node tests/cdp/run.mjs --browser "$b" --lib protocol --filter "navigation timing is present" --timeout 20000 2>&1 | grep -E '^FAIL|^protocol: ' | sed -E 's/[0-9]+\.[0-9]+(e-[0-9]+)?/N/g' | cut -c1-200; done | sort | uniq -c
-done
+for r in 52082227088 52092722785; do gh run download $r -n blood-browser -D perf/run-$r; chmod +x perf/run-$r/blood-browser; done
+sed -i 's|^program.option = program.new;|program.option = process.env.OPTION;|' perf/bench.mjs; grep -n '^program.option = process' perf/bench.mjs
+NEW=$PWD/perf/run-52082227088/blood-browser OPTION=$PWD/perf/run-52092722785/blood-browser ROUNDS=15 node perf/bench.mjs stock new option
