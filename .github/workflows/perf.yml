@@ -39,3 +39,22 @@ jobs:
       - run: node tests/smoke/smoke.mjs perf/new/bin/blood-browser --js
         continue-on-error: true
       - run: NODE_ENV=production node perf/bench.mjs chromium stock new
+  # This branch only: a build with symbols, to profile.
+  symbols:
+    if: contains(github.event.head_commit.message, '[symbols]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+      - run: packaging/ci/provision-compiler-memory.sh
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation binutils > /dev/null
+          echo "BLOOD_SYSROOT=$(packaging/glibc/sysroot.sh x64 "$RUNNER_TEMP/sysroot")" >> "$GITHUB_ENV"
+          echo "BLOOD_CC=$PWD/packaging/glibc/clang" >> "$GITHUB_ENV"
+      - run: sed -i 's/blood build app.main/blood build --symbols app.main/' install.sh
+      - run: time ./install.sh build --prefix "$PWD/perf/new"
+      - uses: actions/upload-artifact@v7
+        with: { name: blood-browser-symbols, path: perf/new/bin/blood-browser }
+      - run: bash perf/setup.sh
+      - run: BIN=perf/new/bin/blood-browser bash perf/job.sh
