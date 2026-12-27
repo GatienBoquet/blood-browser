@@ -44,7 +44,7 @@ for (const [kind, bin] of Object.entries(kinds)) {
     const cold = (await page.evaluate(measure, 1))[0];
     await page.evaluate(measure, 9);
     let perf;
-    if (process.env.PROFILE && bin === (process.env.BIN ?? stock)) { perf = spawn('perf', ['record', '-a', '-F', '10000', '-o', process.env.PROFILE], { stdio: 'ignore' }); await new Promise((r) => setTimeout(r, 1000)); }
+    if (process.env.PROFILE && bin === (process.env.BIN ?? stock)) { perf = spawn('perf', ['record', '-a', '-F', '10000', '-g', '-o', process.env.PROFILE], { stdio: 'ignore' }); await new Promise((r) => setTimeout(r, 1000)); }
     const l = (await page.evaluate(measure, perf ? 400 : 100)).sort((a, b) => a - b);
     if (perf) { perf.kill('SIGINT'); await new Promise((r) => perf.once('exit', r)); }
     console.log(`rerender ${kind}: first ${cold.toFixed(2)} ms, then median ${l[l.length >> 1].toFixed(2)}, 10% ${l[l.length / 10 | 0].toFixed(2)} ms`);
