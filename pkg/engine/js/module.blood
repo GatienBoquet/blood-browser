@@ -180,7 +180,7 @@ priv fn fetch_graph(mut rt: Runtime, url: str, json: bool, entry: Option<view st
         else if !json && rt.modules.parsed.contains(address) {
             match move rt.modules.parsed.remove(address) {
                 .Some(tree) => {
-                    let place = if inline || url.starts_with("data:") { .None } else { place_for(rt.host, tree.text().len(), .External, true) }
+                    let place: Option<ScriptPlace> = if inline || url.starts_with("data:") { .None } else { place_for(rt.host, tree.text().len(), .External, true) }
                     let result = record_module(mut rt, move tree, url, false, "")?
                     if move place is .Some(p) {
                         let unit = rt.modules.entries[result].unit
