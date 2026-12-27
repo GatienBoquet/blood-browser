@@ -45,7 +45,7 @@ pub fn ScriptCache.size(c: ScriptCache) -> u64 { c.bytes }
 priv const TREE_LIMIT: u64 = 32 * 1024 * 1024
 
 /// Bytes of trees worth keeping in the page that runs them.
-priv fn ScriptCache.room(c: ScriptCache) -> u64 { if c.by_place { TREE_LIMIT } else { 0 } }
+pub fn ScriptCache.room(c: ScriptCache) -> u64 { if c.by_place { TREE_LIMIT } else { 0 } }
 
 priv fn tree_bytes(t: js.ast.Program) -> u64 {
     std.mem.size_of<js.ast.Program>() + t.source.cap() + t.extra.cap()

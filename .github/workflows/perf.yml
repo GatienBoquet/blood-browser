@@ -45,7 +45,6 @@ jobs:
         continue-on-error: true
       - run: NODE_ENV=production node perf/bench.mjs chromium stock new
       - run: bash perf/after.sh
-        if: always()
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: after, path: perf/out/, if-no-files-found: ignore }
