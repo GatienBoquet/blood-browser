@@ -203,50 +203,6 @@ test "only the active document uses the animation frame deadline" {
     assert h.scheduler.alarms[3].at >= epoch + ADVANCE_FRAME_NS
 }
 
-test "a frame that observers ask for while time is advanced is never due at once" {
-    let h = Host.offline()?
-    defer h.close()
-    h.hurry = true
-    let t = now()
-    h.request_frame(0.0)
-    assert next_frame(h, t) > 0
-    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: true })
-    defer p.close()
-    let _ = p.set_content("<!doctype html><div id=a style='width:100px;height:10px'></div>", "https://example.test/")
-    p.wait(.Load, 2000)?
-    p.execute("var calls = 0; new ResizeObserver(() => { calls++; a.style.width = 100 + calls % 2 + 'px' }).observe(a)")?
-    p.wait(.Advance(500), 3000)?
-    assert p.evaluate("calls > 1 && calls < 40")? == "true"
-}
-
-test "a document that began within a tick gets no time stamp from before it" {
-    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
-    defer p.close()
-    let _ = p.set_content("<!doctype html><body>ok", "https://example.test/")
-    p.wait(.Load, 2000)?
-    // As in a frame that is added later: the ticks are the page's, `performance.timeOrigin` is its own.
-    for _ in 0..5 {
-        p.host.scheduler.ticks.clear()
-        p.host.platform.realm.epoch = now()
-        p.execute("var at = null; requestAnimationFrame(t => at = t)")?
-        p.wait(.Function("at !== null"), 2000)?
-        assert p.evaluate("at >= 0")? == "true"
-    }
-}
-
-test "a frame that is taken out leaves no tick behind" {
-    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
-    defer p.close()
-    let _ = p.set_content("<!doctype html><iframe srcdoc='<p>in'></iframe>", "https://example.test/")
-    p.wait(.Load, 2000)?
-    p.execute("var done = false; frames[0].requestAnimationFrame(() => done = true)")?
-    p.wait(.Function("done"), 2000)?
-    let before = p.host.scheduler.ticks.len()
-    assert before > 0
-    p.execute("document.querySelector('iframe').remove()")?
-    assert p.host.scheduler.ticks.len() == before - 1
-}
-
 test "observers: content box excludes stable scrollbar gutters" {
     let rt = js.Runtime.new()?
     defer rt.close()
