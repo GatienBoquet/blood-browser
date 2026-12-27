@@ -44,6 +44,8 @@ jobs:
       - run: node tests/smoke/smoke.mjs perf/new/bin/blood-browser --js
         continue-on-error: true
       - run: NODE_ENV=production node perf/bench.mjs chromium stock new
+      - run: cd perf && BINS="$(ls node_modules/@context-dot-dev/*linux*/bin/blood-browser) $PWD/new/bin/blood-browser" node hit.mjs
+        if: always()
   packages:
     if: contains(github.event.head_commit.message, '[test]')
     runs-on: ubuntu-24.04
