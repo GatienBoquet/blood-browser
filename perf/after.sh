@@ -11,6 +11,6 @@ sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" > /dev/
 nm new/bin/blood-browser 2>&1 | wc -l
 sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
 perf record -q -F 2000 -g -e cpu-clock -a -o out/perf.data -- node again.mjs "$PWD/new/bin/blood-browser" > /dev/null 2>&1
-perf report -i out/perf.data --no-children --comm blood-browser -g none --percent-limit 0.4 --stdio 2>/dev/null | head -90 | tee out/self.txt
-perf report -i out/perf.data --children --comm blood-browser -g none --percent-limit 1.5 --stdio 2>/dev/null | head -120 | tee out/children.txt
+perf report --no-inline -i out/perf.data --no-children --comm blood-browser -g none --percent-limit 0.4 --stdio 2>/dev/null | head -90 | tee out/self.txt
+perf report --no-inline -i out/perf.data --children --comm blood-browser -g none --percent-limit 1.5 --stdio 2>/dev/null | head -120 | tee out/children.txt
 rm -f out/perf.data
