@@ -75,4 +75,6 @@ jobs:
       - env: { BLOOD_TEST_COHORT: 1, BLOOD_TEST_VM: 1 }
         run: |
           export PATH="$HOME/.blood/bin:$PATH"
-          time blood test "pkg/${{ matrix.package }}" --slowest 10
+          # Every minute what the machine is busy with, and an end while it can still say so.
+          (while sleep 60; do free -m | awk 'NR > 1 { printf "%s %s MB used, %s free; ", $1, $3, $4 }'; echo; ps -eo rss,etimes,pcpu,args --sort=-rss | sed -n 2,4p | cut -c1-160; done) &
+          time timeout 1800 blood test "pkg/${{ matrix.package }}" --slowest 10
