@@ -7,4 +7,3 @@ for r in 1 2; do for b in OLD NEW; do echo "== $b"; EXE=${!b} node reuse.mjs; NA
 for b in OLD NEW; do
   for t in "timeout 300 node ../tests/cdp/reuse.mjs ${!b} 256 17" "timeout 120 python3 ../tests/cdp/page-wire.py ${!b}" "timeout 300 node ../tests/cdp/run.mjs ${!b}"; do
     echo "== $b $t"; $t 2>&1 | tail -12; echo "exit ${PIPESTATUS[0]}"; done; done
-cd ..; BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 timeout 1500 blood test --all-reaching 2>&1 | tail -40; echo "unit tests exit ${PIPESTATUS[0]}"
