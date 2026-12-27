@@ -748,13 +748,15 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
     let seen:Set<u32> = Set.new()
     for name in w.subjects { plan.only.insert(name) }
     let added = added_nodes(changes)
+    // Lists where children came or went, and those where only text changed: that says less, for slots.
     let told:Set<u32> = Set.new()
+    let worded:Set<u32> = Set.new()
     for i in 0..changes.len() {
         let own = match changes[i] { .Attr { target,.. } => target, .State { target,.. } => target, _ => base.NO_NODE }
         if own.is_some() && unseen(d,styled,added,own) { continue }
         // All that a list of children says is the same for the next child that comes or goes there.
         let kids = match changes[i] { .Children { target,.. } => target, .Text { target,.. } => d.at(target).parent, _ => base.NO_NODE }
-        if kids.is_some() && told.contains(kids.ix) {
+        if kids.is_some() && (told.contains(kids.ix) || changes[i] is .Text { .. } && worded.contains(kids.ix)) {
             plan.why |= if changes[i] is .Text { .. } { 4 } else { 8 }
             if changes[i] is .Children { added,.. } { for x in added { plan.deep.insert(x.ix); if e.explaining && d.at(x).first.is_some() { plan.why |= W_ADDED } } }
             continue
@@ -762,7 +764,7 @@ priv fn restyle_plan(e:Engine, d:dom.Document, styled:[u32], changes:[dom.Change
         let turned = false
         let n = change_root(e,d,changes[i],w,mut turned)
         if n.is_none() { continue }
-        if kids.is_some() { told.insert(kids.ix) }
+        if kids.is_some() { if changes[i] is .Text { .. } { worded.insert(kids.ix) } else { told.insert(kids.ix) } }
         // Subjects that can't be named: nobody can be passed over where this change can be seen.
         let deep = w.blunt || turned
         if w.blunt { plan.why |= W_UNNAMED }
