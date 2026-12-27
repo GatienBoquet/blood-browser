@@ -1,0 +1,44 @@
+name: Perf
+# Every Test262 case on two commits; cases whose status differs run again five times each, alone, on one machine.
+on:
+  push:
+    branches: ['perf/slots-262']
+permissions:
+  contents: read
+concurrency:
+  group: perf-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  suite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: { include: [{ side: before, commit: 7280eb2c73663beeef07a7e4980e6ee6678f921d }, { side: after, commit: 6fec4484397d9c36e6eb881e03fd6c4316b7bcae }] }
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0, ref: "${{ matrix.commit }}" }
+      - run: packaging/ci/provision-compiler-memory.sh
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation python3-yaml > /dev/null
+          ./install.sh toolchain
+      - run: |
+          export PATH="$HOME/.blood/bin:$PATH" BLOOD_QUERY_V2_COLD=1
+          sed -i 's/timeout=300, check=True/timeout=1500, check=True/' tests/test262/run.py
+          mkdir -p out
+          time timeout 3000 bash tests/test262/full.sh out/262 || true
+          test -s out/262/combined.json
+      - uses: actions/upload-artifact@v7
+        with: { name: "${{ matrix.side }}", path: "out/262/combined.json\nout/jsprobe" }
+  compare:
+    needs: suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with: { path: sides }
+      - run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq python3-yaml > /dev/null
+          chmod +x sides/*/jsprobe; python3 perf262.py
