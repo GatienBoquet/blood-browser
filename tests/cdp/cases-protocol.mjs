@@ -331,7 +331,7 @@ t('Security.enable explicitly reports that page security state is unsupported', 
   eq([error.code, error.message], [-32601, "'Security.enable' wasn't found"]);
   eq(await page.send('Security.disable'), {});
 });
-t('an isolated world can navigate a fragment without a page-world navigation object', async ({ cdp, base, eq }) => {
+t('an isolated world can navigate a fragment without a page-world navigation object', async ({ cdp, base, eq, ok }) => {
   const p = await cdp.page();
   await p.send('Page.enable');
   const { loaderId } = await p.send('Page.navigate', { url: base + '/' });
@@ -360,4 +360,12 @@ t('an isolated world can navigate a fragment without a page-world navigation obj
   await race.send('Runtime.evaluate', { contextId: isolated, expression: 'release()' });
   const raced = await race.send('Runtime.evaluate', { contextId: isolated, expression: `Promise.race([finished, new Promise(resolve => setTimeout(() => resolve('timeout'), 1000))])`, awaitPromise: true, returnByValue: true });
   eq(raced.result.value, '#race');
+  await p.send('Runtime.evaluate', { expression: `window.pageNavigations = 0; navigation.onnavigate = () => pageNavigations++` });
+  for (const method of ['back', 'forward', 'traverseTo']) {
+    const key = (await p.send('Runtime.evaluate', { expression: 'navigation.entries().find(e => e.url.endsWith("#isolated")).key' })).result.value;
+    const call = method === 'traverseTo' ? `navigation.traverseTo(${JSON.stringify(key)})` : `navigation.${method}()`;
+    const value = await p.send('Runtime.evaluate', { contextId: executionContextId, expression: `Promise.race([${call}.finished.then(() => location.hash), new Promise(resolve => setTimeout(() => resolve('timeout'), 1000))])`, awaitPromise: true, returnByValue: true });
+    ok(value.result.value !== 'timeout');
+    eq((await p.send('Runtime.evaluate', { expression: 'pageNavigations' })).result.value, method === 'back' ? 1 : method === 'forward' ? 2 : 3);
+  }
 });

@@ -393,10 +393,15 @@ priv fn travel_turn(mut rt: js.Runtime, entry: js.Value) {
     rt.host.travel(window, delta, by)
 }
 priv fn taken_travel(mut rt: js.Runtime, id: str) -> NavTravel {
-    let .Some(nav) = nav_object(rt) else { return NavTravel {} }
-    let n = unwrap(rt, nav).ix
-    let i = rt.host.slots.navigation.at[n].travels.find_index({ t => t.id == id }) ?? return NavTravel {}
-    rt.host.slots.navigation.at[n].travels.remove(i) ?? NavTravel {}
+    // A travel belongs to the Navigation that called it. Browser notifications
+    // use the page Navigation, so search every world rather than losing an
+    // isolated caller's promises.
+    for n in 0..rt.host.slots.navigation.at.len() {
+        if rt.host.slots.navigation.cls[n] != CLS_NAVIGATION { continue }
+        let i = rt.host.slots.navigation.at[n].travels.find_index({ t => t.id == id }) ?? continue
+        return rt.host.slots.navigation.at[n].travels.remove(i) ?? NavTravel {}
+    }
+    NavTravel {}
 }
 pub fn Navigation_traverse_to(mut rt: js.Runtime, this: Handle, key: str, options: NavigationOptions) -> js.Value {
     let to: Option<u64> = .None
