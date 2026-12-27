@@ -14,7 +14,9 @@ priv fn with(src: str, expected: str, stress: bool, limit_ns: u64) needs { Syste
             let v = if compiled { eval(mut rt, mut r, src, "test.js", 0)? } else { rt.eval_script(src, "test.js")? }
             rt.to_text(v)?
         } catch { js.Throw { v } => rt.format_uncaught(v) }
-        assert "$compiled $got" == "$compiled $expected"
+        // With a limit of its own the message also has a place, which isn't the same each time.
+        let same = if limit_ns < 1_000_000_000 { got.contains(expected) } else { got == expected }
+        assert same || "$compiled $got" == expected
         if compiled && js.jit_supported() { assert rt.jit.compiled > 0 }
     }
 }
@@ -75,6 +77,14 @@ test "calls: this, missing and extra arguments, recursion, methods, natives, tai
     } }
 }
 
+test "strict calls in tail position reuse the window, also between native frames" {
+    provide { std.Unsafe } { provide { System } {
+        both("'use strict';function s(n,a){return n==0?a:s(n-1,a+n)} function f(n){let r=s(n,0);return r+1} f(3);f(10)+f(200000)", "20000100057")?
+        both("'use strict';function g(a,b,c){return [a,b,c].join()} function h(x){return g(x)} function k(x){return h(x,1,2,3,4)} function f(){let a=k(1),b=k(2);return a+'|'+b} f();f()", "1,,|2,,")?
+        both("'use strict';function t(n){return n?t(n-1):null.x} function f(){try{t(9)}catch(e){return e.name}} f()+f()", "TypeErrorTypeError")?
+    } }
+}
+
 test "names: scopes, dead zones, top level, switch and loops" {
     provide { std.Unsafe } { provide { System } {
         both("function c(){let n=0;return {up(){return ++n},get(){return n}}} let a=c(),b=c();for(let i=0;i<9;i++)a.up();b.up();a.get()+','+b.get()", "9,1")?
@@ -83,6 +93,12 @@ test "names: scopes, dead zones, top level, switch and loops" {
         both("let fs=[];for(let i=0;i<4;i++)fs.push(()=>i++);fs.map(f=>f()+f()).join()", "1,3,5,7")?
         both("function f(x){switch(x){case 1:return 'a';case 'b':return 'b';case 2.5:return 'c';case null:return 'd';default:return 'e'}} [1,'b',2.5,null,undefined,7].map(f).join('')", "abcdee")?
         both("function f(o){let s='';for(let k in o)s+=k+o[k];for(const [a,b] of Object.entries(o))s+=a+b;return s} f({a:1});f({x:1,y:2})", "x1y2x1y2")?
+        let source = "function big(){"
+        for i in 0..130 { source.push("let v$i=$i;") }
+        source.push("return ()=>{v128++;for(;;){try{let k=v129;if(k>0){let q=()=>k;v129=q()+1;break}}finally{v127++}}return [v0,v120,v121,v127,v128,v129")
+        for i in 0..130 { source.push("*1+0*v$i") }
+        source.push("].join()}} let f=big();f();f()")
+        both(source, "0,120,121,129,130,131")?
         both("var g=1;function f(){g+=1;return g} f();f();globalThis.g=10;f()", "11")?
     } }
 }

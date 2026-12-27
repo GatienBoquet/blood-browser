@@ -38,7 +38,7 @@ pub struct Jit {
 
 /// Offsets of the shared pieces of code.
 @derive(Copy)
-priv struct Routines { enter: u32 = 0, leave: u32 = 0, numbers: u32 = 0, box: u32 = 0, unequal: u32 = 0, truthy: u32 = 0, find: u32 = 0, own: u32 = 0, call: u32 = 0, kind: u32 = 0 }
+priv struct Routines { enter: u32 = 0, leave: u32 = 0, numbers: u32 = 0, box: u32 = 0, unequal: u32 = 0, truthy: u32 = 0, find: u32 = 0, own: u32 = 0, call: u32 = 0, tail: u32 = 0, kind: u32 = 0 }
 
 /// Offsets in `JitContext`, `JitFunc`, `JitFrame` and `Site`.
 priv const C_TARGET: u32 = 0
@@ -57,15 +57,19 @@ priv const C_DEPTH: u32 = 80
 priv const C_MAX_DEPTH: u32 = 84
 priv const C_PC: u32 = 88
 priv const C_BASE: u32 = 92
+priv const C_HANDLERS: u32 = 96
 priv const JF_REGS: u32 = 8
 priv const JF_REALM: u32 = 12
 priv const JF_FLAGS: u32 = 16
 priv const JF_NUMBER: u32 = 20
 priv const FR_ARGS: u32 = 0
-priv const FR_FUNC: u32 = 8
-priv const FR_PC: u32 = 12
-priv const FR_ARGC: u32 = 16
-priv const FR_DST: u32 = 20
+priv const FR_BASE: u32 = 8
+priv const FR_WINDOW: u32 = 16
+priv const FR_FUNC: u32 = 24
+priv const FR_PC: u32 = 28
+priv const FR_ARGC: u32 = 32
+priv const FR_DST: u32 = 36
+priv const FRAME_SIZE: u32 = 40
 priv const S_SHAPES: u32 = 8
 priv const S_SLOTS: u32 = 24
 priv const S_WATCHED: u32 = 43
@@ -187,26 +191,29 @@ priv fn jit_run(mut rt: Runtime, pc: u32,
     rt.jit.context.func_count = rt.jit.funcs.len().to_u32()
     rt.jit.context.depth = 0
     rt.jit.context.max_depth = if fi >= 15000 { 0 } else { JIT_FRAMES.to_u32() }
-    rt.jit.frames[0] = JitFrame { args: frame.args.to_u64() * 8, func: frame.func, pc, argc: frame.argc, dst: 0 }
+    rt.jit.context.handlers = rt.handlers.len().to_u32() - frame.handler
+    rt.jit.frames[0] = JitFrame { args: frame.args.to_u64() * 8, func: frame.func, pc, argc: frame.argc }
     let enter = rt.jit.pages + rt.jit.routines.enter.to_u64()
     run(enter, mut rt.jit.context, mut rt.stack, mut rt.heap, mut rt.sites, mut rt.jit.frames, rt.jit.funcs)
     let c = rt.jit.context
     rt.fuel = c.fuel
     rt.jit.exits[rt.code[c.pc] & 127] += 1
+    if c.depth == 0 { return c.pc }
     // Write down the calls that native code is in the middle of.
     let base = frame.base
     for i in 0..c.depth.to_u64() {
-        let above = rt.jit.frames[i]
         let f = rt.jit.frames[i + 1]
-        rt.frames[fi + i].pc = above.pc
-        base += rt.funcs[above.func].regs
+        rt.frames[fi + i].pc = rt.jit.frames[i].pc
+        let caller = base
+        base = ((f.base - c.stack) / 8).to_u32()
         rt.frames.push(Frame {
-            pc: c.pc, base, first_site: rt.funcs[f.func].first_site, func: f.func, dst: base - rt.funcs[above.func].regs + f.dst
+            window: if f.window == f.base { NIL } else { ((f.window - c.stack) / 8).to_u32() }
+            pc: c.pc, base, first_site: rt.funcs[f.func].first_site, func: f.func, dst: caller + f.dst
             argc: f.argc, args: ((f.args - c.stack) / 8).to_u32(), handler: rt.handlers.len().to_u32(), flags: 0
             realm: rt.realm, new_target: UNDEFINED
         })
     }
-    if c.depth != 0 { rt.top = base + rt.funcs[rt.jit.frames[c.depth].func].regs }
+    rt.top = base + rt.funcs[rt.jit.frames[c.depth].func].regs
     c.pc
 }
 
@@ -450,26 +457,41 @@ priv fn template(mut s: Asm, rt: Runtime, n: u32, code: [u32], labels: [u32], p:
             s.set(p.a, RAX)
         }
         SCOPED => {
-            if p.c >= 100 || p.b > 32 { s.jump(out); return }
+            if p.b > 32 { s.jump(out); return }
             scope_walk(mut s, p.b, out)
-            s.rx(true, I_LOAD, RAX, R12, RCX, (ENV_FIRST + p.c) * 8)
+            let at = scope_slot(mut s, p.c, out)
+            s.rx(true, I_LOAD, RAX, R12, RCX, at)
             s.constant(RDX, EMPTY.bits)
             s.rr(true, I_CMP, RAX, RDX)
             s.jcc(CC_E, out)
             s.set(p.a, RAX)
         }
         SET_SCOPED => {
-            if p.c >= 100 || p.b > 64 { s.jump(out); return }
+            if p.b > 64 { s.jump(out); return }
             scope_walk(mut s, p.b >> 1, out)
+            let at = scope_slot(mut s, p.c, out)
             if p.b & 1 == 0 {
                 s.constant(RDX, EMPTY.bits)
-                s.rx(true, I_CMP, RDX, R12, RCX, (ENV_FIRST + p.c) * 8)
+                s.rx(true, I_CMP, RDX, R12, RCX, at)
                 s.jcc(CC_E, out)
             }
             s.get(RAX, p.a)
-            s.rx(true, I_STORE, RAX, R12, RCX, (ENV_FIRST + p.c) * 8)
+            s.rx(true, I_STORE, RAX, R12, RCX, at)
         }
         TOP | SET_TOP => top_template(mut s, rt, n, p, out)
+        EXIT => {
+            // A jump out of scopes. Handlers in the way are the interpreter's; frames that native code made have none.
+            if p.b < p.start + p.next || p.b - p.start >= code.len().to_u32() { s.jump(out); return }
+            let fine = s.fresh()
+            s.mi(G_CMP, R13, C_DEPTH, 0)
+            s.jcc(CC_NE, fine)
+            s.mi(G_CMP, R13, C_HANDLERS, p.c)
+            s.jcc(CC_A, out)
+            s.bind(fine)
+            s.get(RAX, p.a)
+            s.set(1, RAX)
+            s.jump(labels[p.b - p.start])
+        }
         LEAVE => {
             s.get(RAX, p.a)
             s.cell(RAX, RAX, out)
@@ -518,6 +540,18 @@ priv fn scope_walk(mut s: Asm, levels: u32, out: u32) {
         s.rr(true, I_CMP, RCX, RBP)
         s.jcc(CC_AE, out)
     }
+}
+
+/// Where slot `c` of the scope in rcx is: rcx * 8 plus the answer. As `env_slot`.
+priv fn scope_slot(mut s: Asm, c: u32, out: u32) -> u32 {
+    // `cell` has checked this many words.
+    if ENV_FIRST + c < JIT_MARGIN.to_u32() && c < ENV_INLINE { return (ENV_FIRST + c) * 8 }
+    s.rx(true, I_LOAD, RCX, R12, RCX, 8)
+    s.shift(true, G_SHR, RCX, 32)
+    s.ri(true, G_ADD, RCX, 1 + c - ENV_INLINE)
+    s.rr(true, I_CMP, RCX, RBP)
+    s.jcc(CC_AE, out)
+    0
 }
 
 @overflow(wrap)
@@ -784,8 +818,12 @@ priv fn top_template(mut s: Asm, rt: Runtime, n: u32, p: Piece, out: u32) {
 /// A call of a function that has native code too. Everything is checked before anything changes: see `write_call`.
 priv fn call_template(mut s: Asm, rt: Runtime, n: u32, code: [u32], p: Piece, out: u32) {
     let info = rt.funcs[n]
-    // A call in tail position reuses the caller's window, which the interpreter does.
-    if info.strict && ends_with(code, p) { s.jump(out); return }
+    // A call in tail position reuses the caller's window. For the first frame, that's up to the interpreter.
+    let tail = info.strict && ends_with(code, p)
+    if tail {
+        s.mi(G_CMP, R13, C_DEPTH, 0)
+        s.jcc(CC_E, out)
+    }
     let window = p.b
     let argc = p.c
     if p.op == INVOKE {
@@ -812,13 +850,19 @@ priv fn call_template(mut s: Asm, rt: Runtime, n: u32, code: [u32], p: Piece, ou
     s.rm(true, I_LEA, R9, RBX, info.regs * 8)
     s.constant(RSI, argc.to_u64())
     s.constant(RDX, (p.start + p.next).to_u64())
+    if tail {
+        // Comes back only when nothing has happened.
+        s.routine(rt.jit.routines.tail)
+        s.jump(out)
+        return
+    }
     s.constant(R8, p.a.to_u64())
     s.routine(rt.jit.routines.call)
     s.jcc(CC_B, out)
-    s.ri(true, G_SUB, RBX, info.regs * 8)
-    // One frame less: 32 bytes each.
-    s.rm(true, 0x81, G_SUB, R13, C_CURRENT)
-    s.word(32)
+    s.rm(true, I_LOAD, RCX, R13, C_CURRENT)
+    s.ri(true, G_SUB, RCX, FRAME_SIZE)
+    s.rm(true, I_STORE, RCX, R13, C_CURRENT)
+    s.rm(true, I_LOAD, RBX, RCX, FR_BASE)
     s.mi(G_SUB, R13, C_DEPTH, 1)
     s.set(p.a, RAX)
 }
@@ -853,6 +897,8 @@ priv fn write_routines(mut s: Asm, mut r: Routines) {
     // The end of the stack and the arguments of the first frame come as distances: add [..], rsi
     s.rm(true, 0x01, RSI, R13, C_STACK_END)
     s.rm(true, 0x01, RSI, R8, FR_ARGS)
+    s.rm(true, I_STORE, RBX, R8, FR_BASE)
+    s.rm(true, I_STORE, RBX, R8, FR_WINDOW)
     s.mov(R12, RDX)
     s.mov(R15, RCX)
     s.rm(true, I_LOAD, RBP, R13, C_HEAP_END)
@@ -866,7 +912,8 @@ priv fn write_routines(mut s: Asm, mut r: Routines) {
     write_equality(mut s, mut r)
     write_kinds(mut s, mut r)
     write_find(mut s, mut r)
-    write_call(mut s, mut r)
+    r.call = write_call(mut s, false)
+    r.tail = write_call(mut s, true)
 }
 
 priv fn write_numbers(mut s: Asm, mut r: Routines) {
@@ -926,6 +973,7 @@ priv fn write_equality(mut s: Asm, mut r: Routines) {
     let numbers = s.fresh()
     let one_number = s.fresh()
     let others = s.fresh()
+    let differ = s.fresh()
     s.mov(RDX, RAX)
     s.shift(true, G_SHR, RDX, 48)
     s.mov(RDI, RCX)
@@ -976,24 +1024,32 @@ priv fn write_equality(mut s: Asm, mut r: Routines) {
     s.byte(0xC3)
     // A number and something else.
     s.bind(mixed)
-    s.ri(false, G_CMP, RDX, TAG_BIGINT.to_u32())
-    s.jcc(CC_E, ask)
-    s.ri(false, G_CMP, RDI, TAG_BIGINT.to_u32())
-    s.jcc(CC_E, ask)
     s.rr(false, I_TEST, RSI, RSI)
     s.jcc(CC_NE, no)
-    s.jump(ask)
+    // Loosely, null and undefined equal nothing else, except for one object.
+    s.bind(differ)
+    s.constant(R10, NULL.bits)
+    let second = s.fresh()
+    for side in [(RAX, RCX, RDI), (RCX, RAX, RDX)] {
+        s.mov(R11, side.0)
+        s.ri(true, G_OR, R11, 1)
+        s.rr(true, I_CMP, R11, R10)
+        s.jcc(CC_NE, if side.0 == RAX { second } else { ask })
+        s.ri(false, G_CMP, side.2, TAG_OBJECT.to_u32())
+        s.jcc(CC_NE, no)
+        s.cell(R11, side.1, ask)
+        s.byte_is(R12, R11, 4, CLASS_HOST_ALL.to_u32())
+        s.jcc(CC_E, ask)
+        s.jump(no)
+        if side.0 == RAX { s.bind(second) }
+    }
     // No numbers, not two strings, not two BigInts.
     s.bind(others)
-    s.ri(false, G_CMP, RDX, TAG_BIGINT.to_u32())
-    s.jcc(CC_E, ask)
-    s.ri(false, G_CMP, RDI, TAG_BIGINT.to_u32())
-    s.jcc(CC_E, ask)
     s.rr(false, I_TEST, RSI, RSI)
     s.jcc(CC_NE, no)
     // Loosely: null and undefined are equal, two objects aren't.
     s.rr(false, I_CMP, RDX, RDI)
-    s.jcc(CC_NE, ask)
+    s.jcc(CC_NE, differ)
     s.ri(false, G_CMP, RDX, TAG_OBJECT.to_u32())
     s.jcc(CC_E, no)
     s.constant(RDX, NULL.bits)
@@ -1201,8 +1257,16 @@ priv fn write_find(mut s: Asm, mut r: Routines) {
 /// Call the function in rax with `this` in rcx: rdi is the window for it, `this` and esi arguments, r9 the new frame,
 /// edx where the caller goes on, r8d the caller's register for the result. Comes back with carry when the interpreter
 /// has to make this call, and nothing has changed then; else the result is in rax.
-priv fn write_call(mut s: Asm, mut r: Routines) {
-    r.call = s.here()
+///
+/// For a call in `tail` position of a frame that native code made, that frame's window takes the new one's place, and the
+/// result goes to the caller of both.
+priv fn write_call(mut s: Asm, tail: bool) -> u32 {
+    let at = s.here()
+    if tail {
+        s.rm(true, I_LOAD, R9, R13, C_CURRENT)
+        s.rm(true, I_LOAD, R9, R9, FR_WINDOW)
+        s.rx(true, I_LEA, R9, R9, RSI, 16)
+    }
     let fail = s.fresh()
     let ready = s.fresh()
     s.mi(G_CMP, R13, C_FUEL, 1)
@@ -1260,6 +1324,22 @@ priv fn write_call(mut s: Asm, mut r: Routines) {
     s.rm(true, I_STORE, RAX, RDI, 0)
     s.rm(true, I_LOAD, R10, R13, C_TARGET)
     s.rm(true, I_STORE, R10, RDI, 8)
+    if tail {
+        // Move the window down, first word first, then go on as if it had been there: it ends where the frame begins.
+        s.rm(true, I_LEA, R8, RSI, 2)
+        s.rm(true, I_LOAD, RDX, R13, C_CURRENT)
+        s.rm(true, I_LOAD, RDX, RDX, FR_WINDOW)
+        let more = s.fresh()
+        s.bind(more)
+        s.rm(true, I_LOAD, R10, RDI, 0)
+        s.rm(true, I_STORE, R10, RDX, 0)
+        s.ri(true, G_ADD, RDI, 8)
+        s.ri(true, G_ADD, RDX, 8)
+        s.ri(true, G_SUB, R8, 1)
+        s.jcc(CC_NE, more)
+        s.rm(true, I_LOAD, RDI, R13, C_CURRENT)
+        s.rm(true, I_LOAD, RDI, RDI, FR_WINDOW)
+    }
     s.constant(R10, UNDEFINED.bits)
     s.rm(true, I_STORE, R10, R9, 0)
     s.rm(true, I_STORE, R10, R9, 32)
@@ -1269,21 +1349,28 @@ priv fn write_call(mut s: Asm, mut r: Routines) {
     s.rx(true, I_LOAD, R10, R12, R10, 24)
     s.rm(true, I_STORE, R10, R9, 8)
     s.rm(true, I_LOAD, R10, R13, C_CURRENT)
-    s.rm(false, I_STORE, RDX, R10, FR_PC)
-    s.ri(true, G_ADD, R10, 32)
-    s.rm(true, I_STORE, R10, R13, C_CURRENT)
-    s.rm(false, I_STORE, R8, R10, FR_DST)
+    if !tail {
+        s.rm(false, I_STORE, RDX, R10, FR_PC)
+        s.ri(true, G_ADD, R10, FRAME_SIZE)
+        s.rm(true, I_STORE, R10, R13, C_CURRENT)
+        s.rm(false, I_STORE, R8, R10, FR_DST)
+        s.rm(true, I_STORE, R9, R10, FR_WINDOW)
+        s.mi(G_ADD, R13, C_DEPTH, 1)
+    }
+    s.rm(true, I_STORE, R9, R10, FR_BASE)
     s.rm(false, I_STORE, RSI, R10, FR_ARGC)
     s.rm(true, I_LEA, RDX, RDI, 16)
     s.rm(true, I_STORE, RDX, R10, FR_ARGS)
     s.rm(false, I_LOAD, RAX, R11, JF_NUMBER)
     s.rm(false, I_STORE, RAX, R10, FR_FUNC)
-    s.mi(G_ADD, R13, C_DEPTH, 1)
     s.mov(RBX, R9)
     s.low(RCX, RSI)
+    // The caller of both is next on the machine's stack then.
+    if tail { s.ri(true, G_ADD, RSP, 8) }
     // jmp [r11]
     s.rm(false, 0xFF, 4, R11, 0)
     s.bind(fail)
     s.byte(0xF9)
     s.byte(0xC3)
+    at
 }

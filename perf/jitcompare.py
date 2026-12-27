@@ -23,7 +23,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 f = p.stdout.strip().split('\t')
                 if p.returncode or len(f) != 4 or f[1] == '0': bad = f'{k}: exit {p.returncode} {(p.stdout + p.stderr)[-300:]!r}'; break
                 rows[k].append(int(f[1]) / 1e6); results[k] = f[3]
-                if k == 'native': note = p.stderr.strip()
+                if k == 'native':
+                    head, _, tail = p.stderr.strip().partition(' left by opcode:')
+                    note = head + ' left: ' + ' '.join(sorted(tail.split(), key=lambda x: -int(x.split(':')[1]))[:30])
             if bad: break
         if bad or len(set(results.values())) != 1: print(f'{name}\tFAIL\t{bad or results}'[:600], flush=True); continue
         m = {k: statistics.median(v) if v else float('nan') for k, v in rows.items()}

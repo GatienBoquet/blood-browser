@@ -9,8 +9,8 @@ sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 > /dev/null
 mkdir -p out
 python3 -c 'import sys; sys.path.insert(0, "bench/js"); import run; run.fetch(True)'
 blood build jsnative.main --symbols -o out/jsnative && blood build jsbench.main -o out/jsbench || exit 1
-time blood test pkg/native 2>&1 | tail -60
-python3 perf/jitcompare.py 5
+time blood test pkg/native 2>&1 | tail -60 | cut -c1-500
+python3 perf/jitcompare.py 5 react-warm richards deltablue fib prototype loops closure for-in for-of catch react-render jquery-render
 S="perf/out/warm.js bench/js/dom.js"
 perf record -q -F 8000 -g -o perf/out/warm.data out/jsnative 1 $S
 perf report --no-inline -g none -i perf/out/warm.data --no-children --sort dso --stdio 2>/dev/null | grep -v '^#' | grep -v '^$' | head -8

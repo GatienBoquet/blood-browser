@@ -30,6 +30,9 @@ pub struct JitContext {
     pc: u32 = 0
     /// Where the first frame's registers are on the stack, in bytes.
     base: u32 = 0
+    /// Handlers that the first frame has set up.
+    handlers: u32 = 0
+    unused: u32 = 0
 }
 
 /// What a call from native code needs to know about its target. `entry` is 0 when it can't be called that way.
@@ -38,7 +41,12 @@ pub struct JitFunc { entry: u64 = 0, regs: u32 = 0, realm: u32 = 0, flags: u32 =
 
 /// A call that native code made.
 @derive(Copy) @repr(C)
-pub struct JitFrame { args: u64 = 0, func: u32 = 0, pc: u32 = 0, argc: u32 = 0, dst: u32 = 0, unused: u64 = 0 }
+pub struct JitFrame {
+    /// Addresses of the arguments, of the registers and of the window that ends with the frame: the registers' own, or that
+    /// of the first call in a chain of calls in tail position.
+    args: u64 = 0, base: u64 = 0, window: u64 = 0
+    func: u32 = 0, pc: u32 = 0, argc: u32 = 0, dst: u32 = 0
+}
 
 /// `eval_script`, with hot functions compiled. `place` adds code to an executable region and answers its address, or 0
 /// when there's no room; with no code, where the next would go. `run` enters code at the given address.
