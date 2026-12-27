@@ -177,7 +177,10 @@ priv fn push_frame(mut rt: Runtime, args: u32, argc: u32, target: Value, dst: u3
         if !info.ctor { fail rt.type_error("Not a constructor") }
         let p = rt.get(target, js.sym.PROTOTYPE)?
         if !p.is_object() { p = default_prototype(mut rt, target, P_OBJECT)? }
-        this = rt.new_object_with(p, CLASS_OBJECT, 0)
+        // A derived class adds the names of its own constructor to those of the base that makes the object.
+        let names = info.slots.to_u32() + (if target != f && rt.class_of(target) == CLASS_FUNCTION { rt.funcs[rt.hidden(target, 0).ix()].slots.to_u32() } else { 0 })
+        let shape = rt.root_shape(p.ix(), CLASS_OBJECT, 0, std.num.max(4, names))
+        this = Value.object(rt.new_cell(shape))
     } else if kind is .Arrow {
         // Lexically resolved this uses the captured binding. The register
         // fallback in an arrow belongs to the enclosing script or module.
