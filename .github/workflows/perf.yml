@@ -43,7 +43,11 @@ jobs:
       - run: bash perf/setup.sh
       - run: node tests/smoke/smoke.mjs perf/new/bin/blood-browser --js
         continue-on-error: true
+      - run: (cd tests/cdp && npm ci --silent) && node tests/cdp/run.mjs --browser "$PWD/perf/new/bin/blood-browser" --jobs 3 --quiet --timeout 20000 2>&1 | tail -30
+        continue-on-error: true
       - run: NODE_ENV=production node perf/bench.mjs chromium stock new
+      # The options of this branch, each against Chromium with the same one.
+      - run: NODE_ENV=production OPTION_ARGS=--disable-frame-rate-limit node perf/bench.mjs chromium-free new option
   packages:
     if: contains(github.event.head_commit.message, '[test]')
     runs-on: ubuntu-24.04

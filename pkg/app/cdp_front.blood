@@ -141,6 +141,8 @@ priv struct CdpPageConfig {
     sandbox_targets: bool = false
     width: u32 = 800
     height: u32 = 600
+    /// Frames a second.
+    frame_rate: u32 = 60
     user_agent: str = ""
     language: str = ""
     proxy: str = ""

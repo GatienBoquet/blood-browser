@@ -273,7 +273,7 @@ priv fn settle_until(mut c: Cdp, mut p: web.Page, leave: bool) {
 }
 
 priv fn page_options_of(c: CdpPageConfig) -> web.PageOptions {
-    web.PageOptions { native_depth: NATIVE_DEPTH, standalone:c.standalone, width: c.width.to_f32(), height: c.height.to_f32(), scripts: true, visuals: true, styles: true }
+    web.PageOptions { native_depth: NATIVE_DEPTH, standalone:c.standalone, width: c.width.to_f32(), height: c.height.to_f32(), scripts: true, visuals: true, styles: true, frame_ns: (1_000_000_000 + c.frame_rate.to_u64() / 2) / c.frame_rate.to_u64() }
 }
 
 /// Run a page for the front process at descriptor 0 until it goes away.
