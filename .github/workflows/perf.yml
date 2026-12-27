@@ -7,6 +7,9 @@ on:
     branches: ['perf/**']
 permissions:
   contents: read
+  actions: read
+env:
+  GH_TOKEN: ${{ github.token }}
 concurrency:
   group: perf-${{ github.ref }}
   cancel-in-progress: true
