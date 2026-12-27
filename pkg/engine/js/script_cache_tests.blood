@@ -179,3 +179,19 @@ test "a script with another number in it needs no parse, and no other difference
         assert rt.units[0].tree.text().eq(source)
     }
 }
+
+test "a collection leaves the syntax that the next page of a client can use" {
+    let c = ScriptCache.new()
+    c.for_client("")
+    let src = "function f(){return 7} f();//${std.text.repeat("-", 9000)}"
+    for stress in [false, true] {
+        let rt = page_at("https://a.test/", mut c)?
+        defer { page_ends(mut rt, mut c); rt.close_reusing(mut c) }
+        assert rt.eval_external(src, "x.js")? == Value.int(7)
+        rt.gc_stress = stress
+        rt.metadata_bytes += SYNTAX_KEPT
+        rt.collect()
+        assert rt.units[0].reusable == !stress && rt.units[0].tree.is_whole() == !stress
+    }
+    assert c.trees.is_empty()
+}
