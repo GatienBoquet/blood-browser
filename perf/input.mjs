@@ -77,7 +77,7 @@ if (p) {
   await new Promise((r) => setTimeout(r, 500)); lines.length = 0;
   for (let i = 40; i < 160; i++) await round(i);
   rec.kill('SIGINT'); await new Promise((r) => rec.once('exit', r));
-  const run = (a, n = 90) => { try { return execSync(`cd ${here}/out && perf report -i perf.data --stdio ${a} 2>/dev/null | grep -v '^#' | grep -v '^$' | cut -c1-190 | head -${n}`, { maxBuffer: 1e9 }).toString(); } catch (e) { return String(e); } };
+  const run = (a, n = 90) => { try { return execSync(`cd ${here}/out && perf report --no-inline -i perf.data --stdio ${a} 2>/dev/null | grep -v '^#' | grep -v '^$' | cut -c1-190 | head -${n}`, { maxBuffer: 1e9 }).toString(); } catch (e) { return String(e); } };
   console.log('== programs\n' + run('--no-children -g none --sort comm,dso', 25));
   if (kind === 'new') { console.log('== self\n' + run('--no-children -g none --sort sym --dso blood-browser', 90)); console.log('== with children\n' + run('--children -g none --sort sym --dso blood-browser', 260)); }
   p.kill();
