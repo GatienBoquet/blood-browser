@@ -282,7 +282,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64, native0: u8) -> Value fails { Thro
     loop {
         if native {
             if left { left = false }
-            else if rt.jit.wanted != NIL || (pc.to_u64() < rt.jit.entries.len() && rt.jit.entries[pc] != 0) {
+            else if rt.jit.wanted != NIL || has_code(rt, pc) {
                 rt.frames[fi].pc = pc
                 return EMPTY
             }

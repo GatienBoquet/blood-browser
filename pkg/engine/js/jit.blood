@@ -91,6 +91,10 @@ priv const INT_HIGH: u32 = 0xFFF9_0000
 /// Whether there's machine code for this computer at all.
 pub fn jit_supported() -> bool { std.os.target() is .Linux && std.os.host_cpu() is .X86_64 }
 
+/// Whether native code can begin at `pc`. Code compiled to bytecode since then has no entries yet.
+@inline(always)
+priv fn has_code(rt: Runtime, pc: u32) -> bool { pc.to_u64() < rt.jit.entries.len() && rt.jit.entries[pc] != 0 }
+
 /// Function `n` was called, or took another turn of a loop.
 @inline(always)
 priv fn jit_warm(mut rt: Runtime, n: u32) {

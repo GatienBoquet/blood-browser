@@ -121,7 +121,7 @@ priv fn run_native(mut rt: Runtime, entry: u64,
         rt.frames.truncate(fi)
         rt.realm = rt.frames[fi - 1].realm
         pc = rt.frames[fi - 1].pc
-        if rt.jit.entries[pc] == 0 { return 1 }
+        if !has_code(rt, pc) { return 1 }
     }
     1
 }
