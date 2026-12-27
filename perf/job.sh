@@ -3,8 +3,12 @@
 set -u
 cd "$(dirname "$0")"
 sudo apt-get install -y -qq strace > /dev/null 2>&1
-echo "== plain"; node nav.mjs
-echo "== protocol, two rounds"; TRACE=1 N=3 DEBUG=pw:protocol node nav.mjs 2> out/protocol.txt; grep -n '=== round 2' out/protocol.txt
-sed -n '/=== round 2/,$p' out/protocol.txt | cut -c1-230 | head -230
-echo "== strace"; STRACE=out/strace.txt N=4 node nav.mjs; wc -l out/strace.txt
-grep -E 'TCP_NODELAY' out/strace.txt | head
+export NODE_ENV=production
+node nav.mjs chromium stock
+for c in "goto /react until ready" "popup" "goto /images" "goto /fetch until done"; do
+  f=out/$(echo "$c" | tr -c 'a-z\n' _)
+  TRACE=1 N=3 ONLY="$c" DEBUG=pw:protocol node nav.mjs stock 2> $f.protocol
+  N=3 ONLY="$c" STRACE=$f.strace node nav.mjs stock > /dev/null
+  echo "== $c"; sed -n '/=== round 2/,$p' $f.protocol | sed 's/pw:protocol//' | cut -c12-150 | head -90
+done
+true
