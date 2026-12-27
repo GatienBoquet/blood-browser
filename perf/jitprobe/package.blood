@@ -1,1 +1,0 @@
-Package { name: "jitprobe", caps: [], ffi: Ffi { symbols: ["@indirect", "mmap", "mprotect", "munmap", "jitprobe_*"] } }

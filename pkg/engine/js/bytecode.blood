@@ -63,7 +63,8 @@ pub struct Handler { pub frame: u32, pub pc: u32, pub env: Value, pub dst: u32, 
 /// Four own slots plus one fact about the prototype chain, guarded
 /// by receiver shape and epoch. Nonzero holder is a watched slot address
 /// (data or accessor); with holder zero, a new property transition on PUT.
-@derive(Copy)
+/// `jit.blood` reads it from machine code: see `S_` there.
+@derive(Copy) @repr(C)
 pub struct Site {
     pub key: Key
     pub shapes: [u32; 4] = [0; 4]

@@ -1,0 +1,96 @@
+/// What native code and the interpreter hand each other. The engine can't make memory executable or run it: it has no
+/// such authority (docs/ARCHITECTURE.md). A program that has lends it two closures for the outermost run of a script:
+/// `Runtime.eval_native`. Scripts that natives call are interpreted.
+namespace js
+
+/// Offsets are written into the code: see `C_` in jit.blood.
+@derive(Copy) @repr(C)
+pub struct JitContext {
+    /// Address to begin at.
+    target: u64 = 0
+    /// Of native code's caller, to leave from any depth.
+    stack_pointer: u64 = 0
+    /// Addresses of `Runtime.stack`, its usable end, of `Jit.funcs` and of the current entry of `Jit.frames`.
+    stack: u64 = 0
+    stack_end: u64 = 0
+    funcs: u64 = 0
+    current: u64 = 0
+    /// Index below which a cell and the 128 words after it are inside the heap.
+    heap_end: u64 = 0
+    /// The global object, `this` of functions that aren't strict.
+    global: u64 = 0
+    fuel: i32 = 0
+    epoch: u32 = 0
+    realm: u32 = 0
+    func_count: u32 = 0
+    /// Calls that native code made and that haven't returned, and how many it may make.
+    depth: u32 = 0
+    max_depth: u32 = 0
+    /// The instruction that is up to the interpreter.
+    pc: u32 = 0
+    /// Where the first frame's registers are on the stack, in bytes.
+    base: u32 = 0
+}
+
+/// What a call from native code needs to know about its target. `entry` is 0 when it can't be called that way.
+@derive(Copy) @repr(C)
+pub struct JitFunc { entry: u64 = 0, regs: u32 = 0, realm: u32 = 0, flags: u32 = 0, number: u32 = 0, unused: u64 = 0 }
+
+/// A call that native code made.
+@derive(Copy) @repr(C)
+pub struct JitFrame { args: u64 = 0, func: u32 = 0, pc: u32 = 0, argc: u32 = 0, dst: u32 = 0, unused: u64 = 0 }
+
+/// `eval_script`, with hot functions compiled. `place` adds code to an executable region and answers its address, or 0
+/// when there's no room; with no code, where the next would go. `run` enters code at the given address.
+pub fn Runtime.eval_native(mut rt: Runtime, source: str, name: str,
+    place: [u8] -> u64 from {},
+    run: (u64, mut JitContext, mut [Value], mut [u64], mut [Site], mut [JitFrame], [JitFunc]) -> () from {}) -> Value fails { Throw } {
+    rt.poll()?
+    let tree = parse_web(mut rt.host, source, false, false) catch {
+        js.ast.SyntaxError { message, pos } => { fail source_error(mut rt, message, source, name, pos) }
+    }
+    let first = link_unit(mut rt, move tree, name)
+    let unit = rt.funcs[first].unit
+    check_global_declarations(mut rt, unit)?
+    let env = rt.realms[rt.realm].lexical
+    let f = closure(mut rt, first, env)
+    // As `apply` does it for a call without arguments, when nothing else runs.
+    let window = rt.top
+    rt.reserve_stack(window + 2)
+    rt.stack[window] = f
+    rt.stack[window + 1] = rt.global()
+    rt.top = window + 2
+    rt.depth += 1
+    let depth = rt.frames.len()
+    let realm = rt.realm
+    let handler = rt.handlers.len()
+    defer {
+        rt.depth -= 1
+        rt.realm = realm
+        rt.frames.truncate(depth)
+        rt.handlers.truncate(handler)
+        rt.top = window
+    }
+    push_frame(mut rt, window, 0, UNDEFINED, 0)?
+    let before = enter(mut rt)
+    defer { leave(mut rt, before) }
+    let mode: u8 = 1
+    loop {
+        let result = try dispatch(mut rt, depth, mode)
+        mode = 1
+        match result {
+            .Err(e) => { land(mut rt, e.v, handler)? }
+            .Ok(v) => {
+                if !v.is_empty() { return v }
+                let wanted = std.mem.replace(mut rt.jit.wanted, NIL)
+                if wanted != NIL { jit_compile(mut rt, wanted, place); continue }
+                let last = rt.frames.len() - 1
+                let pc = jit_run(mut rt, rt.frames[last].pc, run)
+                let inner = rt.frames.len() - 1
+                rt.frames[inner].pc = pc
+                mode = 2
+            }
+        }
+    }
+    UNDEFINED
+}

@@ -4,7 +4,7 @@ namespace js
 /// A double, or a tag in the top 16 bits with a 32-bit payload. Doubles are stored as themselves:
 /// every NaN is first made the one canonical NaN (0x7FF8_0000_0000_0000), which leaves
 /// 0xFFF9..=0xFFFF free for tags. Heap things are named by index, never by address.
-@derive(Copy, Eq)
+@derive(Copy, Eq) @repr(transparent)
 pub struct Value { pub bits: u64 }
 
 pub const TAG_INT: u64 = 0xFFF9
@@ -121,7 +121,7 @@ pub fn Value.ix(v: Value) -> u32 { v.bits.to_u32() }
 
 /// A property key: an array index below 2^32 - 1, an interned string or a symbol. Make one with
 /// `Runtime.key`, `Runtime.to_key`, `Key.index` or a well-known symbol of `js.sym`. Equal keys have equal bits.
-@derive(Copy, Eq)
+@derive(Copy, Eq) @repr(transparent)
 pub struct Key { pub bits: u64 }
 
 @inline(always)

@@ -1,0 +1,1289 @@
+/// A baseline compiler from bytecode to x86-64 machine code. Only `Runtime.eval_native` uses it.
+///
+/// Each instruction becomes a fixed piece of code that works on the interpreter's own frame: registers stay in
+/// `Runtime.stack`, properties and names are found with the caches the interpreter fills. Between two instructions
+/// nothing lives in machine registers but addresses, so either side can go on from where the other stopped.
+///
+/// Native code never allocates, throws, converts, collects or calls a helper. When an instruction isn't one of the usual
+/// cases, it leaves before the instruction has done anything and the interpreter runs that one. So exceptions, the
+/// deadline, collections, handlers and everything a script can observe are the interpreter's alone, and no vector
+/// moves while native code runs.
+namespace js
+
+/// Calls that native code may nest before it goes back to the interpreter, which counts them for the limit.
+priv const JIT_FRAMES: u64 = 256
+/// Calls and turns of loops until a function is compiled.
+pub const JIT_WARM: u32 = 60
+
+pub struct Jit {
+    pub warm: u32 = JIT_WARM
+    /// Address of the routines that this runtime's code shares. Offsets count from here.
+    priv pages: u64 = 0
+    /// Offset of the code for the instruction at each place of `Runtime.code`, 0 for none.
+    priv entries: Vec<u32> = []
+    /// By function: how often it ran, and `NIL` once that no longer matters.
+    priv heat: Vec<u32> = []
+    priv funcs: Vec<JitFunc> = []
+    /// A function that `eval_native` should compile now, or NIL.
+    priv wanted: u32 = NIL
+    priv frames: Vec<JitFrame> = []
+    priv context: JitContext = JitContext {}
+    priv routines: Routines = Routines {}
+    /// How often native code was left, by opcode, and how many functions were compiled to how many bytes.
+    pub exits: Vec<u64> = []
+    pub compiled: u32 = 0
+    pub bytes: u64 = 0
+    pub compile_ns: u64 = 0
+}
+
+/// Offsets of the shared pieces of code.
+@derive(Copy)
+priv struct Routines { enter: u32 = 0, leave: u32 = 0, numbers: u32 = 0, box: u32 = 0, unequal: u32 = 0, truthy: u32 = 0, find: u32 = 0, own: u32 = 0, call: u32 = 0, kind: u32 = 0 }
+
+/// Offsets in `JitContext`, `JitFunc`, `JitFrame` and `Site`.
+priv const C_TARGET: u32 = 0
+priv const C_RSP: u32 = 8
+priv const C_STACK: u32 = 16
+priv const C_STACK_END: u32 = 24
+priv const C_FUNCS: u32 = 32
+priv const C_CURRENT: u32 = 40
+priv const C_HEAP_END: u32 = 48
+priv const C_GLOBAL: u32 = 56
+priv const C_FUEL: u32 = 64
+priv const C_EPOCH: u32 = 68
+priv const C_REALM: u32 = 72
+priv const C_FUNC_COUNT: u32 = 76
+priv const C_DEPTH: u32 = 80
+priv const C_MAX_DEPTH: u32 = 84
+priv const C_PC: u32 = 88
+priv const C_BASE: u32 = 92
+priv const JF_REGS: u32 = 8
+priv const JF_REALM: u32 = 12
+priv const JF_FLAGS: u32 = 16
+priv const JF_NUMBER: u32 = 20
+priv const FR_ARGS: u32 = 0
+priv const FR_FUNC: u32 = 8
+priv const FR_PC: u32 = 12
+priv const FR_ARGC: u32 = 16
+priv const FR_DST: u32 = 20
+priv const S_SHAPES: u32 = 8
+priv const S_SLOTS: u32 = 24
+priv const S_WATCHED: u32 = 43
+priv const S_INHERITED: u32 = 44
+priv const S_HOLDER: u32 = 48
+priv const S_SLOT: u32 = 52
+priv const S_EPOCH: u32 = 56
+priv const S_INLINE: u32 = 60
+priv const SITE_SIZE: u32 = 64
+/// `JitFunc.flags`: `this` is the global object when it's null or undefined; always the global object; always undefined.
+priv const JIT_SLOPPY: u32 = 1
+priv const JIT_GLOBAL_THIS: u32 = 2
+priv const JIT_NO_THIS: u32 = 4
+/// Words after a cell that `C_HEAP_END` vouches for.
+priv const JIT_MARGIN: u64 = 128
+/// The upper half of an int32.
+priv const INT_HIGH: u32 = 0xFFF9_0000
+
+/// Whether there's machine code for this computer at all.
+pub fn jit_supported() -> bool { std.os.target() is .Linux && std.os.host_cpu() is .X86_64 }
+
+/// Function `n` was called, or took another turn of a loop.
+@inline(always)
+priv fn jit_warm(mut rt: Runtime, n: u32) {
+    if n.to_u64() < rt.jit.heat.len() && rt.jit.heat[n] == NIL { return }
+    jit_heat(mut rt, n)
+}
+
+@inline(never)
+priv fn jit_heat(mut rt: Runtime, n: u32) {
+    while rt.jit.heat.len() < rt.funcs.len() { rt.jit.heat.push(0); rt.jit.funcs.push(JitFunc {}) }
+    rt.jit.heat[n] += 1
+    if rt.jit.heat[n] <= rt.jit.warm || rt.funcs[n].start == NIL { return }
+    rt.jit.heat[n] = NIL
+    rt.jit.wanted = n
+}
+
+priv fn jit_prepare(mut rt: Runtime, place: [u8] -> u64 from {}) -> bool {
+    if rt.jit.pages != 0 { return true }
+    rt.jit.frames = Vec.filled(JIT_FRAMES + 1, JitFrame {})
+    rt.jit.exits = Vec.filled(256, 0)
+    let s = Asm {}
+    // Offset 0 stands for no code.
+    s.word(0xCCCC_CCCC)
+    let r = Routines {}
+    write_routines(mut s, mut r)
+    rt.jit.routines = r
+    let .Some(code) = s.finish(0) else { return false }
+    rt.jit.pages = place(code)
+    rt.jit.pages != 0
+}
+
+/// Give function `n` machine code, if it's of an ordinary kind and there's room.
+@inline(never)
+priv fn jit_compile(mut rt: Runtime, n: u32, place: [u8] -> u64 from {}) {
+    let info = rt.funcs[n]
+    if info.generator || info.async_fn || info.regs > 4000 || info.end - info.start > 30000 || !jit_prepare(mut rt, place) { return }
+    let started = std.perf.now_ns()
+    defer { rt.jit.compile_ns += std.perf.now_ns() - started }
+    // The compact copy of a scalar function follows its bytecode.
+    let end = if info.scalar != 0 { info.scalar } else { info.end }
+    let code: Vec<u32> = []
+    for i in info.start..end { code.push(rt.code[i]) }
+    let s = Asm {}
+    let places: Vec<(u32, u32)> = []
+    let labels = s.several(code.len().to_u32() + 1)
+    // Called from native code: rdx is where the arguments are, ecx how many. Then as after the first ARG instructions.
+    if info.prefix != 0 {
+        s.constant(R10, UNDEFINED.bits)
+        for i in 0u32..info.prefix.to_u32() {
+            s.rm(true, I_LOAD, RAX, RDX, i * 8)
+            s.ri(false, G_CMP, RCX, i)
+            s.rr(true, I_CMOVBE, RAX, R10)
+            s.rm(true, I_STORE, RAX, RBX, (5 + i) * 8)
+        }
+        s.jump(labels[info.prefix])
+    }
+    let i: u32 = 0
+    while i < code.len() {
+        s.bind(labels[i])
+        places.push((info.start + i, s.here()))
+        let p = decode(code, i, info.start)
+        i = p.next
+        template(mut s, rt, n, code, labels, p)
+    }
+    // No bytecode runs off its end.
+    s.bind(labels[code.len()])
+    s.byte(0xCC)
+    let at = (place([]) - rt.jit.pages).to_u32()
+    let .Some(out) = s.finish(at) else { return }
+    if place(out) == 0 { return }
+    rt.jit.compiled += 1
+    rt.jit.bytes += out.len()
+    while rt.jit.entries.len() < rt.code.len() { rt.jit.entries.push(0) }
+    for p in places { rt.jit.entries[p.0] = at + p.1 }
+    let kind = info.kind
+    if !(kind is .Normal | .Method | .Arrow) || info.index == 0 { return }
+    let flags: u32 = if kind is .Arrow { if rt.units[info.unit].tree.is_module { JIT_NO_THIS } else { JIT_GLOBAL_THIS } }
+        else if info.strict { 0 } else { JIT_SLOPPY }
+    rt.jit.funcs[n] = JitFunc { entry: rt.jit.pages + at.to_u64(), regs: info.regs, realm: rt.units[info.unit].realm, flags, number: n }
+}
+
+/// Run native code from `pc` of the innermost frame, which has some, and answer where the interpreter has to go on.
+/// The innermost frame may be another one then.
+@inline(never)
+priv fn jit_run(mut rt: Runtime, pc: u32,
+    run: (u64, mut JitContext, mut [Value], mut [u64], mut [Site], mut [JitFrame], [JitFunc]) -> () from {}) -> u32 {
+    let fi = rt.frames.len() - 1
+    let frame = rt.frames[fi]
+    let limit = std.num.min(rt.stack.len(), rt.max_stack.to_u64())
+    rt.jit.context.target = rt.jit.pages + rt.jit.entries[pc].to_u64()
+    rt.jit.context.base = frame.base * 8
+    rt.jit.context.stack_end = limit * 8
+    rt.jit.context.heap_end = rt.heap.len().saturating_sub(JIT_MARGIN)
+    rt.jit.context.global = rt.intrinsics[rt.realm * INTRINSICS + P_GLOBAL].bits
+    rt.jit.context.fuel = rt.fuel
+    rt.jit.context.epoch = rt.epoch
+    rt.jit.context.realm = rt.realm
+    rt.jit.context.func_count = rt.jit.funcs.len().to_u32()
+    rt.jit.context.depth = 0
+    rt.jit.context.max_depth = if fi >= 15000 { 0 } else { JIT_FRAMES.to_u32() }
+    rt.jit.frames[0] = JitFrame { args: frame.args.to_u64() * 8, func: frame.func, pc, argc: frame.argc, dst: 0 }
+    let enter = rt.jit.pages + rt.jit.routines.enter.to_u64()
+    run(enter, mut rt.jit.context, mut rt.stack, mut rt.heap, mut rt.sites, mut rt.jit.frames, rt.jit.funcs)
+    let c = rt.jit.context
+    rt.fuel = c.fuel
+    rt.jit.exits[rt.code[c.pc] & 127] += 1
+    // Write down the calls that native code is in the middle of.
+    let base = frame.base
+    for i in 0..c.depth.to_u64() {
+        let above = rt.jit.frames[i]
+        let f = rt.jit.frames[i + 1]
+        rt.frames[fi + i].pc = above.pc
+        base += rt.funcs[above.func].regs
+        rt.frames.push(Frame {
+            pc: c.pc, base, first_site: rt.funcs[f.func].first_site, func: f.func, dst: base - rt.funcs[above.func].regs + f.dst
+            argc: f.argc, args: ((f.args - c.stack) / 8).to_u32(), handler: rt.handlers.len().to_u32(), flags: 0
+            realm: rt.realm, new_target: UNDEFINED
+        })
+    }
+    if c.depth != 0 { rt.top = base + rt.funcs[rt.jit.frames[c.depth].func].regs }
+    c.pc
+}
+
+/// One instruction: its place, opcode and operands, and the place of the next. Places are within the function, except `pc`.
+@derive(Copy)
+priv struct Piece { at: u32, next: u32, pc: u32, start: u32, op: u32, k: u32, a: u32, b: u32, c: u32 }
+
+priv fn decode(code: [u32], at: u32, start: u32) -> Piece {
+    let ins = code[at]
+    let wide = ins & 128 != 0
+    if wide { return Piece { at, next: at + 4, pc: start + at, start, op: ins & 127, k: ins >> 24, a: code[at + 1], b: code[at + 2], c: code[at + 3] } }
+    Piece { at, next: at + 1, pc: start + at, start, op: ins & 127, k: ins >> 24, a: (ins >> 8) & 255, b: (ins >> 16) & 255, c: ins >> 24 }
+}
+
+/// A label in the second stream from which the interpreter takes over at this instruction.
+priv fn way_out(mut s: Asm, rt: Runtime, p: Piece) -> u32 {
+    let l = s.fresh()
+    let before = s.aside
+    s.aside = true
+    s.bind(l)
+    s.mi_store(R13, C_PC, p.pc)
+    s.routine(rt.jit.routines.leave, true)
+    s.aside = before
+    l
+}
+
+/// Store a 32-bit value in memory.
+fn Asm.mi_store(mut s: Asm, base: u32, disp: u32, value: u32) {
+    s.rm(false, 0xC7, 0, base, disp)
+    s.word(value)
+}
+
+/// Compare a byte of memory with `value`: `base + index * 8 + disp`.
+fn Asm.byte_is(mut s: Asm, base: u32, index: u32, disp: u32, value: u32) {
+    s.rx(false, 0x80, G_CMP, base, index, disp)
+    s.byte(value)
+}
+
+fn Asm.get(mut s: Asm, to: u32, r: u32) { s.rm(true, I_LOAD, to, RBX, r * 8) }
+fn Asm.set(mut s: Asm, r: u32, from: u32) { s.rm(true, I_STORE, from, RBX, r * 8) }
+
+/// Go to `not` unless the value in `r` is an int32.
+fn Asm.want_int(mut s: Asm, r: u32, not: u32) {
+    s.mov(R11, r)
+    s.shift(true, G_SHR, R11, 32)
+    s.ri(false, G_CMP, R11, INT_HIGH)
+    s.jcc(CC_NE, not)
+}
+
+/// Go to `not` unless the value in `r` has `tag`.
+fn Asm.want_tag(mut s: Asm, r: u32, tag: u64, not: u32) {
+    s.mov(R11, r)
+    s.shift(true, G_SHR, R11, 48)
+    s.ri(false, G_CMP, R11, tag.to_u32())
+    s.jcc(CC_NE, not)
+}
+
+/// The cell of the value in `from`, checked against the heap's end.
+fn Asm.cell(mut s: Asm, to: u32, from: u32, not: u32) {
+    s.low(to, from)
+    s.rr(true, I_CMP, to, RBP)
+    s.jcc(CC_AE, not)
+}
+
+/// An int32 in the lower half of `r`, whose upper half is zero, becomes a value.
+fn Asm.as_int(mut s: Asm, r: u32) { s.rr(true, I_OR, r, R14) }
+
+/// The condition `cc` of the last comparison becomes a boolean value in rax.
+fn Asm.as_bool(mut s: Asm, cc: u32) {
+    s.byte(0x0F)
+    s.byte(0x90 | cc)
+    s.byte(0xC0)
+    // movzx eax, al
+    s.byte(0x0F)
+    s.byte(0xB6)
+    s.byte(0xC0)
+    s.constant(RDX, FALSE.bits)
+    s.rr(true, I_ADD, RAX, RDX)
+}
+
+/// The right operand of a binary instruction, as `operand` reads it. Answers whether it's known to be an int32.
+priv fn right_side(mut s: Asm, rt: Runtime, to: u32, c: u32) -> bool {
+    if c < 128 { s.get(to, c); return false }
+    if c < RHS_CONST { s.constant(to, Value.int((c - 128).to_i32()).bits); return true }
+    if c < 0x8000_0000 {
+        let v = rt.consts[c & ~RHS_CONST]
+        s.constant(to, v.bits)
+        return v.is_int()
+    }
+    s.get(to, c & 0x7FFF_FFFF)
+    false
+}
+
+/// The condition of int32 comparison `k` (12 to 19).
+priv fn int_condition(k: u32) -> u32 {
+    match k { 12 | 14 => CC_E, 13 | 15 => CC_NE, 16 => CC_L, 17 => CC_LE, 18 => CC_G, _ => CC_GE }
+}
+
+@overflow(wrap)
+priv fn template(mut s: Asm, rt: Runtime, n: u32, code: [u32], labels: [u32], p: Piece) {
+    let out = way_out(mut s, rt, p)
+    let next = labels[p.next]
+    let r = rt.jit.routines
+    let op = p.op
+    if (op >= BIN && op < UN) || op == JFCMP { binary_template(mut s, rt, labels, p, out); return }
+    let jumps = match op { JMP | JF | JT | JNULL | JDEF | JEMPTY | LOOP_LT => true, _ => false }
+    if jumps && (p.b < p.start || p.b - p.start >= code.len().to_u32()) { s.jump(out); return }
+    match op {
+        MOV => { s.get(RAX, p.b); s.set(p.a, RAX) }
+        LOAD => {
+            let v = rt.consts[p.b | (p.c << 8)]
+            s.constant(RAX, v.bits)
+            s.set(p.a, RAX)
+        }
+        ARG => {
+            s.rm(true, I_LOAD, RDX, R13, C_CURRENT)
+            s.constant(RAX, UNDEFINED.bits)
+            let none = s.fresh()
+            s.mi(G_CMP, RDX, FR_ARGC, p.b)
+            s.jcc(CC_BE, none)
+            s.rm(true, I_LOAD, RCX, RDX, FR_ARGS)
+            s.rm(true, I_LOAD, RAX, RCX, p.b * 8)
+            s.bind(none)
+            s.set(p.a, RAX)
+        }
+        JMP | JF | JT | JNULL | JDEF | JEMPTY => {
+            let to = labels[p.b - p.start]
+            let back = p.b - p.start < p.next
+            let go = to
+            if back {
+                go = s.fresh()
+                s.aside = true
+                s.bind(go)
+                s.mi(G_CMP, R13, C_FUEL, 1)
+                s.jcc(CC_LE, out)
+                s.mi(G_SUB, R13, C_FUEL, 1)
+                s.jump(to)
+                s.aside = false
+            }
+            if op == JMP { s.jump(go); return }
+            s.get(RAX, p.a)
+            if op == JDEF || op == JEMPTY {
+                s.constant(RCX, if op == JDEF { UNDEFINED.bits } else { EMPTY.bits })
+                s.rr(true, I_CMP, RAX, RCX)
+                s.jcc(if op == JDEF { CC_NE } else { CC_E }, go)
+                return
+            }
+            s.constant(RCX, NULL.bits)
+            if op == JNULL {
+                s.ri(true, G_OR, RAX, 1)
+                s.rr(true, I_CMP, RAX, RCX)
+                s.jcc(CC_E, go)
+                return
+            }
+            // Booleans first: rcx + 1 is false, rcx + 2 true.
+            s.rr(true, I_SUB, RAX, RCX)
+            s.ri(true, G_CMP, RAX, if op == JF { 1 } else { 2 })
+            s.jcc(CC_E, go)
+            s.ri(true, G_CMP, RAX, if op == JF { 2 } else { 1 })
+            s.jcc(CC_E, next)
+            s.rr(true, I_ADD, RAX, RCX)
+            s.routine(r.truthy)
+            s.ri(false, G_CMP, RAX, 1)
+            s.jcc(CC_A, out)
+            s.jcc(if op == JF { CC_NE } else { CC_E }, go)
+        }
+        LOOP_LT => {
+            s.get(RAX, p.a)
+            s.want_int(RAX, out)
+            s.ri(false, G_CMP, RAX, 0x7FFF_FFFF)
+            s.jcc(CC_E, out)
+            if !right_side(mut s, rt, RCX, p.c) {
+                // The bound may be the counter itself.
+                if p.c == p.a || p.c == (p.a | 0x8000_0000) { s.jump(out); return }
+                s.want_int(RCX, out)
+            }
+            s.mi(G_CMP, R13, C_FUEL, 1)
+            s.jcc(CC_LE, out)
+            s.mi(G_SUB, R13, C_FUEL, 1)
+            s.ri(false, G_ADD, RAX, 1)
+            s.low(RDX, RAX)
+            s.as_int(RDX)
+            s.set(p.a, RDX)
+            s.rr(false, I_CMP, RAX, RCX)
+            s.jcc(CC_L, labels[p.b - p.start])
+        }
+        STEP_LOCAL | UPDATE => {
+            s.get(RAX, if op == UPDATE { p.b } else { p.a })
+            s.want_int(RAX, out)
+            s.ri(false, if p.c == 0 { G_ADD } else { G_SUB }, RAX, 1)
+            s.jcc(CC_O, out)
+            s.as_int(RAX)
+            s.set(p.a, RAX)
+        }
+        AS_NUM => {
+            s.get(RAX, p.b)
+            s.constant(RCX, SPECIAL_BITS)
+            s.rr(true, I_CMP, RAX, RCX)
+            s.jcc(CC_AE, out)
+            s.set(p.a, RAX)
+        }
+        TO_KEY => {
+            s.get(RAX, p.b)
+            s.want_tag(RAX, TAG_STRING, out)
+            s.cell(RCX, RAX, out)
+            s.rx(true, I_LOAD, RCX, R12, RCX, 0)
+            s.shift(true, G_SHR, RCX, 32)
+            s.ri(false, G_AND, RCX, (HF_ATOM >> 32).to_u32())
+            s.jcc(CC_E, out)
+            s.set(p.a, RAX)
+        }
+        UN => {
+            s.get(RAX, p.b)
+            if p.c == 2 {
+                s.routine(r.truthy)
+                s.ri(false, G_CMP, RAX, 1)
+                s.jcc(CC_A, out)
+                s.as_bool(CC_NE)
+            } else if p.c == 4 {
+                s.routine(r.kind)
+                s.rr(true, I_TEST, RAX, RAX)
+                s.jcc(CC_E, out)
+            } else if p.c == 5 { s.constant(RAX, UNDEFINED.bits) }
+            else if p.c == 1 {
+                s.constant(RCX, SPECIAL_BITS)
+                s.rr(true, I_CMP, RAX, RCX)
+                s.jcc(CC_AE, out)
+            } else if p.c == 0 || p.c == 3 {
+                s.want_int(RAX, out)
+                if p.c == 0 {
+                    // Neither zero nor the one that has no opposite.
+                    s.low(RCX, RAX)
+                    s.ri(false, G_AND, RCX, 0x7FFF_FFFF)
+                    s.jcc(CC_E, out)
+                }
+                // neg eax, or not eax
+                s.byte(0xF7)
+                s.byte(if p.c == 0 { 0xD8 } else { 0xD0 })
+                s.as_int(RAX)
+            } else { s.jump(out); return }
+            s.set(p.a, RAX)
+        }
+        SCOPED => {
+            if p.c >= 100 || p.b > 32 { s.jump(out); return }
+            scope_walk(mut s, p.b, out)
+            s.rx(true, I_LOAD, RAX, R12, RCX, (ENV_FIRST + p.c) * 8)
+            s.constant(RDX, EMPTY.bits)
+            s.rr(true, I_CMP, RAX, RDX)
+            s.jcc(CC_E, out)
+            s.set(p.a, RAX)
+        }
+        SET_SCOPED => {
+            if p.c >= 100 || p.b > 64 { s.jump(out); return }
+            scope_walk(mut s, p.b >> 1, out)
+            if p.b & 1 == 0 {
+                s.constant(RDX, EMPTY.bits)
+                s.rx(true, I_CMP, RDX, R12, RCX, (ENV_FIRST + p.c) * 8)
+                s.jcc(CC_E, out)
+            }
+            s.get(RAX, p.a)
+            s.rx(true, I_STORE, RAX, R12, RCX, (ENV_FIRST + p.c) * 8)
+        }
+        TOP | SET_TOP => top_template(mut s, rt, n, p, out)
+        LEAVE => {
+            s.get(RAX, p.a)
+            s.cell(RAX, RAX, out)
+            s.rx(true, I_LOAD, RAX, R12, RAX, 16)
+            s.set(p.a, RAX)
+        }
+        CLEAR => {
+            if p.b > 40 { s.jump(out); return }
+            s.constant(RAX, if p.c == 0 { UNDEFINED.bits } else { EMPTY.bits })
+            for i in 0u32..p.b { s.set(p.a + i, RAX) }
+        }
+        COERCIBLE => {
+            s.get(RAX, p.a)
+            s.ri(true, G_OR, RAX, 1)
+            s.constant(RCX, NULL.bits)
+            s.rr(true, I_CMP, RAX, RCX)
+            s.jcc(CC_E, out)
+        }
+        CHECK => {
+            s.get(RAX, p.a)
+            s.constant(RCX, EMPTY.bits)
+            s.rr(true, I_CMP, RAX, RCX)
+            s.jcc(CC_E, out)
+        }
+        GET | PUT => property_template(mut s, rt, n, p, next, out)
+        INDEX | SETINDEX => index_template(mut s, p, out)
+        RET => {
+            s.mi(G_CMP, R13, C_DEPTH, 0)
+            s.jcc(CC_E, out)
+            s.get(RAX, p.a)
+            // clc: the call was made.
+            s.byte(0xF8)
+            s.byte(0xC3)
+        }
+        CALL | BARE_CALL | INVOKE => call_template(mut s, rt, n, code, p, out)
+        _ => { s.jump(out) }
+    }
+}
+
+/// The cell of the scope `levels` out, in rcx.
+priv fn scope_walk(mut s: Asm, levels: u32, out: u32) {
+    s.get(RCX, 1)
+    s.cell(RCX, RCX, out)
+    for _ in 0u32..levels {
+        s.rx(false, I_LOAD, RCX, R12, RCX, 16)
+        s.rr(true, I_CMP, RCX, RBP)
+        s.jcc(CC_AE, out)
+    }
+}
+
+@overflow(wrap)
+priv fn binary_template(mut s: Asm, rt: Runtime, labels: [u32], p: Piece, out: u32) {
+    let branch = p.op == JFCMP
+    let k = if branch { p.k } else { p.op - BIN }
+    let next = labels[p.next]
+    if branch && (p.next != p.at + 4 || p.b < p.start || p.b - p.start >= labels.len().to_u32() - 1) { s.jump(out); return }
+    let target = if branch { labels[p.b - p.start] } else { NIL }
+    s.get(RAX, if branch { p.a } else { p.b })
+    if branch && p.c == NIL {
+        // Is it null, or null or undefined? Jump when it isn't so.
+        let negated = k & 1 != 0
+        if k < 14 {
+            // The one object that equals null takes the interpreter.
+            let fine = s.fresh()
+            s.mov(RDX, RAX)
+            s.shift(true, G_SHR, RDX, 48)
+            s.ri(false, G_CMP, RDX, TAG_OBJECT.to_u32())
+            s.jcc(CC_NE, fine)
+            s.cell(RCX, RAX, out)
+            s.byte_is(R12, RCX, 4, CLASS_HOST_ALL.to_u32())
+            s.jcc(CC_E, out)
+            s.bind(fine)
+            s.ri(true, G_OR, RAX, 1)
+        }
+        s.constant(RCX, NULL.bits)
+        s.rr(true, I_CMP, RAX, RCX)
+        s.jcc(if negated { CC_E } else { CC_NE }, target)
+        return
+    }
+    let known = right_side(mut s, rt, RCX, p.c)
+    if k == 5 || k > 19 { s.jump(out); return }
+    let equality = k >= 12 && k < 16
+    let slow = s.fresh()
+    if equality {
+        // The same bits are the same value, NaN apart.
+        s.rr(true, I_CMP, RAX, RCX)
+        s.jcc(CC_NE, slow)
+        s.constant(RDX, NAN.bits)
+        s.rr(true, I_CMP, RAX, RDX)
+        // Equal unless it's NaN.
+        let cc = if k & 1 == 0 { CC_NE } else { CC_E }
+        if branch { s.jcc(cc ^ 1, target) } else { s.as_bool(cc); s.set(p.a, RAX) }
+        s.aside = true
+        s.bind(slow)
+        s.constant(RSI, if k >= 14 { 1 } else { 0 })
+        s.routine(rt.jit.routines.unequal)
+        s.ri(false, G_CMP, RAX, 1)
+        s.jcc(CC_A, out)
+        let same = if k & 1 == 0 { CC_E } else { CC_NE }
+        if branch { s.jcc(same ^ 1, target) } else { s.as_bool(same); s.set(p.a, RAX) }
+        s.jump(next)
+        s.aside = false
+        return
+    }
+    let doubles = k <= 3 || k >= 16
+    let not = if doubles { slow } else { out }
+    if k != 3 {
+        s.want_int(RAX, not)
+        if !known { s.want_int(RCX, not) }
+    }
+    if k >= 16 {
+        s.rr(false, I_CMP, RAX, RCX)
+        let cc = int_condition(k)
+        if branch { s.jcc(cc ^ 1, target) } else { s.as_bool(cc); s.set(p.a, RAX) }
+    } else if branch { s.jump(out); return }
+    else {
+        match k {
+            0 | 1 | 2 => {
+                s.low(RDX, RAX)
+                s.rr(false, if k == 0 { I_ADD } else if k == 1 { I_SUB } else { I_IMUL }, RDX, RCX)
+                s.jcc(CC_O, slow)
+                if k == 2 {
+                    // Zero may have to be negative.
+                    s.rr(false, I_TEST, RDX, RDX)
+                    s.jcc(CC_E, slow)
+                }
+                s.as_int(RDX)
+                s.set(p.a, RDX)
+            }
+            4 => {
+                // Of nonnegative numbers only, and not by zero.
+                s.low(RAX, RAX)
+                s.low(RCX, RCX)
+                s.rr(false, I_TEST, RAX, RAX)
+                s.jcc(CC_S, out)
+                s.rr(false, I_TEST, RCX, RCX)
+                s.jcc(CC_LE, out)
+                s.rr(false, I_XOR, RDX, RDX)
+                // div ecx
+                s.byte(0xF7)
+                s.byte(0xF1)
+                s.as_int(RDX)
+                s.set(p.a, RDX)
+            }
+            6 | 7 | 8 => {
+                // shl, sar or shr eax, cl: the count is taken modulo 32, as it should be.
+                s.byte(0xD3)
+                s.byte(0xC0 | ((if k == 6 { G_SHL } else if k == 7 { G_SAR } else { G_SHR }) << 3))
+                if k == 8 {
+                    s.rr(false, I_TEST, RAX, RAX)
+                    s.jcc(CC_S, out)
+                }
+                s.low(RAX, RAX)
+                s.as_int(RAX)
+                s.set(p.a, RAX)
+            }
+            9 | 10 | 11 => {
+                s.rr(false, if k == 9 { I_AND } else if k == 10 { I_OR } else { I_XOR }, RAX, RCX)
+                s.as_int(RAX)
+                s.set(p.a, RAX)
+            }
+            _ => { s.jump(slow) }
+        }
+    }
+    if !doubles { return }
+    s.aside = true
+    s.bind(slow)
+    s.routine(rt.jit.routines.numbers)
+    s.jcc(CC_B, out)
+    if k <= 3 {
+        s.rr(false, match k { 0 => I_ADDSD, 1 => I_SUBSD, 2 => I_MULSD, _ => I_DIVSD }, 0, 1)
+        s.routine(rt.jit.routines.box)
+        s.set(p.a, RAX)
+    } else {
+        // Written so that a NaN on either side makes it false.
+        let less = k < 18
+        s.rr(false, I_UCOMISD, if less { 1 } else { 0 }, if less { 0 } else { 1 })
+        let cc = if k == 16 || k == 18 { CC_A } else { CC_AE }
+        if branch { s.jcc(cc ^ 1, target) } else { s.as_bool(cc); s.set(p.a, RAX) }
+    }
+    s.jump(next)
+    s.aside = false
+}
+
+priv fn property_template(mut s: Asm, rt: Runtime, n: u32, p: Piece, next: u32, out: u32) {
+    let number = rt.funcs[n].first_site + p.c
+    if number >= 0x100_0000 { s.jump(out); return }
+    let site = number * SITE_SIZE
+    let read = p.op == GET
+    let miss = s.fresh()
+    s.get(RAX, p.b)
+    s.want_tag(RAX, TAG_OBJECT, miss)
+    s.low(RSI, RAX)
+    s.rm(false, I_LOAD, RCX, R15, site + S_INLINE)
+    s.rr(false, I_TEST, RCX, RCX)
+    s.jcc(CC_E, miss)
+    s.rr(true, I_ADD, RCX, RSI)
+    s.rr(true, I_CMP, RCX, RBP)
+    s.jcc(CC_AE, out)
+    s.rx(false, I_LOAD, RDX, R12, RSI, 0)
+    s.rm(false, I_CMP, RDX, R15, site + S_SHAPES)
+    s.jcc(CC_NE, miss)
+    if read { s.rx(true, I_LOAD, RAX, R12, RCX, 0); s.set(p.a, RAX) }
+    else { s.get(RAX, p.a); s.rx(true, I_STORE, RAX, R12, RCX, 0) }
+    s.aside = true
+    s.bind(miss)
+    if read && rt.sites[number].key == js.sym.LENGTH {
+        let other = s.fresh()
+        let string = s.fresh()
+        let done = s.fresh()
+        s.want_tag(RAX, TAG_OBJECT, string)
+        s.cell(RCX, RAX, out)
+        s.byte_is(R12, RCX, 4, CLASS_ARRAY.to_u32())
+        s.jcc(CC_NE, other)
+        s.rx(true, I_LOAD, RAX, R12, RCX, 16)
+        s.jump(done)
+        s.bind(string)
+        s.want_tag(RAX, TAG_STRING, out)
+        s.cell(RCX, RAX, out)
+        s.rx(false, I_LOAD, RAX, R12, RCX, 0)
+        s.rr(false, I_TEST, RAX, RAX)
+        s.jcc(CC_S, out)
+        s.as_int(RAX)
+        s.bind(done)
+        s.set(p.a, RAX)
+        s.jump(next)
+        s.bind(other)
+    }
+    s.rm(true, I_LEA, RDI, R15, site)
+    s.routine(if read { rt.jit.routines.find } else { rt.jit.routines.own })
+    s.rr(false, I_TEST, RCX, RCX)
+    s.jcc(CC_E, out)
+    if read { s.rx(true, I_LOAD, RAX, R12, RCX, 0); s.set(p.a, RAX) }
+    else { s.get(RAX, p.a); s.rx(true, I_STORE, RAX, R12, RCX, 0) }
+    s.jump(next)
+    s.aside = false
+}
+
+/// Elements of dense arrays.
+priv fn index_template(mut s: Asm, p: Piece, out: u32) {
+    s.get(RAX, p.b)
+    s.want_tag(RAX, TAG_OBJECT, out)
+    s.get(RCX, p.c)
+    s.want_int(RCX, out)
+    s.low(RCX, RCX)
+    s.cell(RSI, RAX, out)
+    s.byte_is(R12, RSI, 4, CLASS_ARRAY.to_u32())
+    s.jcc(CC_NE, out)
+    s.rx(false, I_LOAD, RDX, R12, RSI, 8)
+    s.rr(true, I_CMP, RDX, RBP)
+    s.jcc(CC_AE, out)
+    s.rx(false, I_CMP, RCX, R12, RDX, 0)
+    s.jcc(CC_AE, out)
+    s.rr(true, I_ADD, RDX, RCX)
+    s.rr(true, I_CMP, RDX, RBP)
+    s.jcc(CC_AE, out)
+    s.rx(true, I_LOAD, RAX, R12, RDX, 8)
+    s.constant(RDI, EMPTY.bits)
+    s.rr(true, I_CMP, RAX, RDI)
+    s.jcc(CC_E, out)
+    if p.op == INDEX { s.set(p.a, RAX); return }
+    s.rx(true, I_LOAD, RSI, R12, RSI, 0)
+    s.shift(true, G_SHR, RSI, 32)
+    s.ri(false, G_AND, RSI, (HF_FROZEN_ELEMS >> 32).to_u32())
+    s.jcc(CC_NE, out)
+    s.get(RAX, p.a)
+    s.rx(true, I_STORE, RAX, R12, RDX, 8)
+}
+
+/// A name of the top level, by what `NameIC` knows of it now. Shape numbers are never used again for something else.
+priv fn top_template(mut s: Asm, rt: Runtime, n: u32, p: Piece, out: u32) {
+    let unit = rt.funcs[n].unit
+    let hit = rt.units[unit].bindings[p.b]
+    let read = p.op == TOP
+    let level = p.c & 127
+    if hit.scope == 0 || (if read { hit.accessor } else { !hit.writable }) || level > 32 { s.jump(out); return }
+    if level == 0 {
+        s.constant(RCX, rt.realms[rt.units[unit].realm].lexical.ix().to_u64())
+        s.rr(true, I_CMP, RCX, RBP)
+        s.jcc(CC_AE, out)
+    } else { scope_walk(mut s, level - 1, out) }
+    s.rx(false, I_LOAD, RDX, R12, RCX, 0)
+    s.ri(false, G_CMP, RDX, hit.scope)
+    s.jcc(CC_NE, out)
+    let shape = hit.scope
+    if hit.owner != 0 {
+        let target = if hit.module != 0 { hit.module } else { rt.intrinsics[rt.units[unit].realm * INTRINSICS + P_GLOBAL].ix() }
+        s.constant(RCX, target.to_u64())
+        s.rr(true, I_CMP, RCX, RBP)
+        s.jcc(CC_AE, out)
+        s.rx(false, I_LOAD, RDX, R12, RCX, 0)
+        s.ri(false, G_CMP, RDX, hit.owner)
+        s.jcc(CC_NE, out)
+        shape = hit.owner
+    }
+    let inline_slots = rt.shapes[shape].inline_slots.to_u32()
+    let words = if hit.slot < inline_slots { 2 + rt.shapes[shape].hidden.to_u32() + hit.slot } else {
+        s.rx(true, I_LOAD, RCX, R12, RCX, 8)
+        s.shift(true, G_SHR, RCX, 32)
+        1 + hit.slot - inline_slots
+    }
+    s.ri(true, G_ADD, RCX, words)
+    s.rr(true, I_CMP, RCX, RBP)
+    s.jcc(CC_AE, out)
+    s.rx(true, I_LOAD, RAX, R12, RCX, 0)
+    s.constant(RDX, EMPTY.bits)
+    s.rr(true, I_CMP, RAX, RDX)
+    s.jcc(CC_E, out)
+    if read { s.set(p.a, RAX) } else { s.get(RAX, p.a); s.rx(true, I_STORE, RAX, R12, RCX, 0) }
+}
+
+/// A call of a function that has native code too. Everything is checked before anything changes: see `write_call`.
+priv fn call_template(mut s: Asm, rt: Runtime, n: u32, code: [u32], p: Piece, out: u32) {
+    let info = rt.funcs[n]
+    // A call in tail position reuses the caller's window, which the interpreter does.
+    if info.strict && ends_with(code, p) { s.jump(out); return }
+    let window = p.b
+    let argc = p.c
+    if p.op == INVOKE {
+        let number = info.first_site + p.c
+        if number >= 0x100_0000 { s.jump(out); return }
+        let param = rt.sites[number].parameter.to_u32()
+        window = rt.sites[number].scratch.to_u32()
+        argc = if param == 0 { 0 } else { 1 }
+        if p.b == window + 2 { s.jump(out); return }
+        s.get(RAX, p.b)
+        s.rm(true, I_LEA, RDI, R15, number * SITE_SIZE)
+        s.routine(rt.jit.routines.find)
+        s.rr(false, I_TEST, RCX, RCX)
+        s.jcc(CC_E, out)
+        s.rx(true, I_LOAD, R8, R12, RCX, 0)
+        s.mov(RCX, RAX)
+        s.mov(RAX, R8)
+        if param != 0 { s.get(R8, param - 1); s.set(window + 2, R8) }
+    } else {
+        s.get(RAX, p.b)
+        if p.op == BARE_CALL { s.constant(RCX, UNDEFINED.bits) } else { s.get(RCX, p.b + 1) }
+    }
+    s.rm(true, I_LEA, RDI, RBX, window * 8)
+    s.rm(true, I_LEA, R9, RBX, info.regs * 8)
+    s.constant(RSI, argc.to_u64())
+    s.constant(RDX, (p.start + p.next).to_u64())
+    s.constant(R8, p.a.to_u64())
+    s.routine(rt.jit.routines.call)
+    s.jcc(CC_B, out)
+    s.ri(true, G_SUB, RBX, info.regs * 8)
+    // One frame less: 32 bytes each.
+    s.rm(true, 0x81, G_SUB, R13, C_CURRENT)
+    s.word(32)
+    s.mi(G_SUB, R13, C_DEPTH, 1)
+    s.set(p.a, RAX)
+}
+
+/// `tail_return` for code that is numbered from 0.
+priv fn ends_with(code: [u32], p: Piece) -> bool {
+    let at = p.next
+    for _ in 0..16 {
+        if at >= code.len().to_u32() { return false }
+        let q = decode(code, at, p.start)
+        if q.op == RET { return q.a == p.a }
+        if q.op != JMP || q.b <= q.pc { return false }
+        at = q.b - p.start
+    }
+    false
+}
+
+/// The pieces every function shares. They may use any register but those that hold the frame, the heap, the sites,
+/// the context and the integer tag.
+priv fn write_routines(mut s: Asm, mut r: Routines) {
+    // rdi context, rsi stack, rdx heap, rcx sites, r8 frames, r9 functions
+    r.enter = s.here()
+    // push rbx, rbp, r12 to r15
+    for x in [0x53u32, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57] { s.byte(x) }
+    s.mov(R13, RDI)
+    s.rm(true, I_STORE, RSI, R13, C_STACK)
+    s.rm(true, I_STORE, R8, R13, C_CURRENT)
+    s.rm(true, I_STORE, R9, R13, C_FUNCS)
+    s.rm(true, I_STORE, RSP, R13, C_RSP)
+    s.rm(false, I_LOAD, RBX, R13, C_BASE)
+    s.rr(true, I_ADD, RBX, RSI)
+    // The end of the stack and the arguments of the first frame come as distances: add [..], rsi
+    s.rm(true, 0x01, RSI, R13, C_STACK_END)
+    s.rm(true, 0x01, RSI, R8, FR_ARGS)
+    s.mov(R12, RDX)
+    s.mov(R15, RCX)
+    s.rm(true, I_LOAD, RBP, R13, C_HEAP_END)
+    s.constant(R14, INT_BITS)
+    // jmp [r13 + C_TARGET]
+    s.rm(false, 0xFF, 4, R13, C_TARGET)
+    r.leave = s.here()
+    s.rm(true, I_LOAD, RSP, R13, C_RSP)
+    for x in [0x41u32, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5D, 0x5B, 0xC3] { s.byte(x) }
+    write_numbers(mut s, mut r)
+    write_equality(mut s, mut r)
+    write_kinds(mut s, mut r)
+    write_find(mut s, mut r)
+    write_call(mut s, mut r)
+}
+
+priv fn write_numbers(mut s: Asm, mut r: Routines) {
+    // The numbers in rax and rcx as doubles in xmm0 and xmm1. Carry when one isn't a number.
+    r.numbers = s.here()
+    let fail = s.fresh()
+    for i in 0u32..2 {
+        let from = if i == 0 { RAX } else { RCX }
+        let int = s.fresh()
+        let done = s.fresh()
+        s.mov(R11, from)
+        s.shift(true, G_SHR, R11, 48)
+        s.ri(false, G_CMP, R11, TAG_INT.to_u32())
+        s.jcc(CC_A, fail)
+        s.jcc(CC_E, int)
+        s.rr(true, I_MOVQ_TO, i, from)
+        s.jump(done)
+        s.bind(int)
+        s.rr(false, I_CVTSI2SD, i, from)
+        s.bind(done)
+    }
+    s.byte(0xF8)
+    s.byte(0xC3)
+    s.bind(fail)
+    s.byte(0xF9)
+    s.byte(0xC3)
+    // `Value.num` of xmm0, in rax.
+    r.box = s.here()
+    let double = s.fresh()
+    let nan = s.fresh()
+    s.rr(false, I_CVTTSD2SI, RAX, 0)
+    s.rr(false, I_CVTSI2SD, 1, RAX)
+    s.rr(true, I_MOVQ_FROM, 1, RCX)
+    s.rr(true, I_MOVQ_FROM, 0, RDX)
+    s.rr(true, I_CMP, RCX, RDX)
+    s.jcc(CC_NE, double)
+    s.as_int(RAX)
+    s.byte(0xC3)
+    s.bind(double)
+    s.rr(false, I_UCOMISD, 0, 0)
+    s.jcc(CC_P, nan)
+    s.mov(RAX, RDX)
+    s.byte(0xC3)
+    s.bind(nan)
+    s.constant(RAX, NAN.bits)
+    s.byte(0xC3)
+}
+
+/// `quick_equal` of rax and rcx, whose bits differ, strictly if esi isn't 0: eax is 1 for equal, 0 for not, 2 when that
+/// takes the interpreter.
+priv fn write_equality(mut s: Asm, mut r: Routines) {
+    r.unequal = s.here()
+    let no = s.fresh()
+    let yes = s.fresh()
+    let ask = s.fresh()
+    let mixed = s.fresh()
+    let numbers = s.fresh()
+    let one_number = s.fresh()
+    let others = s.fresh()
+    s.mov(RDX, RAX)
+    s.shift(true, G_SHR, RDX, 48)
+    s.mov(RDI, RCX)
+    s.shift(true, G_SHR, RDI, 48)
+    s.ri(false, G_CMP, RDX, TAG_INT.to_u32())
+    s.jcc(CC_BE, one_number)
+    s.ri(false, G_CMP, RDI, TAG_INT.to_u32())
+    s.jcc(CC_BE, mixed)
+    s.rr(false, I_CMP, RDX, RDI)
+    s.jcc(CC_NE, others)
+    s.ri(false, G_CMP, RDX, TAG_BIGINT.to_u32())
+    s.jcc(CC_E, ask)
+    s.ri(false, G_CMP, RDX, TAG_STRING.to_u32())
+    s.jcc(CC_NE, others)
+    // Two strings: different lengths, or both unique.
+    s.cell(RAX, RAX, ask)
+    s.cell(RCX, RCX, ask)
+    s.rx(true, I_LOAD, RAX, R12, RAX, 0)
+    s.rx(true, I_LOAD, RCX, R12, RCX, 0)
+    s.rr(false, I_CMP, RAX, RCX)
+    s.jcc(CC_NE, no)
+    s.rr(true, I_AND, RAX, RCX)
+    s.shift(true, G_SHR, RAX, 32)
+    s.ri(false, G_AND, RAX, (HF_ATOM >> 32).to_u32())
+    s.jcc(CC_NE, no)
+    s.bind(ask)
+    s.constant(RAX, 2)
+    s.byte(0xC3)
+    s.bind(one_number)
+    s.ri(false, G_CMP, RDI, TAG_INT.to_u32())
+    s.jcc(CC_A, mixed)
+    // Two numbers. Two int32 with different bits differ; else compare doubles.
+    s.rr(false, I_CMP, RDX, RDI)
+    s.jcc(CC_NE, numbers)
+    s.ri(false, G_CMP, RDX, TAG_INT.to_u32())
+    s.jcc(CC_E, no)
+    s.bind(numbers)
+    s.routine(r.numbers)
+    s.jcc(CC_B, ask)
+    s.rr(false, I_UCOMISD, 0, 1)
+    s.jcc(CC_P, no)
+    s.jcc(CC_E, yes)
+    s.bind(no)
+    s.rr(false, I_XOR, RAX, RAX)
+    s.byte(0xC3)
+    s.bind(yes)
+    s.constant(RAX, 1)
+    s.byte(0xC3)
+    // A number and something else.
+    s.bind(mixed)
+    s.ri(false, G_CMP, RDX, TAG_BIGINT.to_u32())
+    s.jcc(CC_E, ask)
+    s.ri(false, G_CMP, RDI, TAG_BIGINT.to_u32())
+    s.jcc(CC_E, ask)
+    s.rr(false, I_TEST, RSI, RSI)
+    s.jcc(CC_NE, no)
+    s.jump(ask)
+    // No numbers, not two strings, not two BigInts.
+    s.bind(others)
+    s.ri(false, G_CMP, RDX, TAG_BIGINT.to_u32())
+    s.jcc(CC_E, ask)
+    s.ri(false, G_CMP, RDI, TAG_BIGINT.to_u32())
+    s.jcc(CC_E, ask)
+    s.rr(false, I_TEST, RSI, RSI)
+    s.jcc(CC_NE, no)
+    // Loosely: null and undefined are equal, two objects aren't.
+    s.rr(false, I_CMP, RDX, RDI)
+    s.jcc(CC_NE, ask)
+    s.ri(false, G_CMP, RDX, TAG_OBJECT.to_u32())
+    s.jcc(CC_E, no)
+    s.constant(RDX, NULL.bits)
+    s.ri(true, G_OR, RAX, 1)
+    s.rr(true, I_CMP, RAX, RDX)
+    s.jcc(CC_NE, ask)
+    s.ri(true, G_OR, RCX, 1)
+    s.rr(true, I_CMP, RCX, RDX)
+    s.jcc(CC_NE, ask)
+    s.jump(yes)
+}
+
+priv fn write_kinds(mut s: Asm, mut r: Routines) {
+    // `Runtime.truthy` of rax: 1 or 0 in eax, or 2 when a cell is too close to the end of the heap.
+    r.truthy = s.here()
+    let double = s.fresh()
+    let special = s.fresh()
+    let object = s.fresh()
+    let text = s.fresh()
+    let ask = s.fresh()
+    let no = s.fresh()
+    let yes = s.fresh()
+    s.mov(RDX, RAX)
+    s.shift(true, G_SHR, RDX, 48)
+    s.ri(false, G_CMP, RDX, TAG_INT.to_u32())
+    s.jcc(CC_B, double)
+    s.ri(false, G_CMP, RDX, TAG_SPECIAL.to_u32())
+    s.jcc(CC_E, special)
+    s.jcc(CC_A, object)
+    s.rr(false, I_TEST, RAX, RAX)
+    s.jcc(CC_E, no)
+    s.bind(yes)
+    s.constant(RAX, 1)
+    s.byte(0xC3)
+    s.bind(special)
+    s.constant(RDX, TRUE.bits)
+    s.rr(true, I_CMP, RAX, RDX)
+    s.jcc(CC_E, yes)
+    s.bind(no)
+    s.rr(false, I_XOR, RAX, RAX)
+    s.byte(0xC3)
+    s.bind(double)
+    // Zero of either sign, or NaN: without the sign, shifted up by one.
+    s.rr(true, I_ADD, RAX, RAX)
+    s.jcc(CC_E, no)
+    s.constant(RDX, NAN.bits << 1)
+    s.rr(true, I_CMP, RAX, RDX)
+    s.jcc(CC_E, no)
+    s.jump(yes)
+    s.bind(object)
+    s.ri(false, G_CMP, RDX, TAG_OBJECT.to_u32())
+    s.jcc(CC_NE, text)
+    s.cell(RAX, RAX, ask)
+    s.byte_is(R12, RAX, 4, CLASS_HOST_ALL.to_u32())
+    s.jcc(CC_E, no)
+    s.jump(yes)
+    s.bind(text)
+    // Symbols are true, empty strings and the BigInt zero aren't.
+    s.ri(false, G_CMP, RDX, TAG_SYMBOL.to_u32())
+    s.jcc(CC_E, yes)
+    s.ri(false, G_CMP, RDX, TAG_BIGINT.to_u32())
+    s.jcc(CC_A, yes)
+    s.cell(RAX, RAX, ask)
+    s.rx(false, I_LOAD, RAX, R12, RAX, 0)
+    s.rr(false, I_TEST, RAX, RAX)
+    s.jcc(CC_E, no)
+    s.jump(yes)
+    s.bind(ask)
+    s.constant(RAX, 2)
+    s.byte(0xC3)
+    // `typeof` of rax, or 0 for a proxy.
+    r.kind = s.here()
+    let next = s.fresh()
+    let unknown = s.fresh()
+    let undefined = s.fresh()
+    let function = s.fresh()
+    s.mov(RDX, RAX)
+    s.shift(true, G_SHR, RDX, 48)
+    s.ri(false, G_CMP, RDX, TAG_INT.to_u32())
+    s.jcc(CC_A, next)
+    s.constant(RAX, js.sym.NUMBER.bits)
+    s.byte(0xC3)
+    s.bind(next)
+    for pair in [(TAG_STRING, js.sym.STRING.bits), (TAG_SYMBOL, js.sym.SYMBOL.bits), (TAG_BIGINT, js.sym.BIGINT.bits)] {
+        let other = s.fresh()
+        s.ri(false, G_CMP, RDX, pair.0.to_u32())
+        s.jcc(CC_NE, other)
+        s.constant(RAX, pair.1)
+        s.byte(0xC3)
+        s.bind(other)
+    }
+    let plain = s.fresh()
+    let primitive = s.fresh()
+    s.ri(false, G_CMP, RDX, TAG_OBJECT.to_u32())
+    s.jcc(CC_NE, primitive)
+    s.cell(RAX, RAX, unknown)
+    // movzx edx, byte [r12 + rax * 8 + 4]
+    s.rx(false, 0x0FB6, RDX, R12, RAX, 4)
+    s.ri(false, G_CMP, RDX, CLASS_PROXY.to_u32())
+    s.jcc(CC_E, unknown)
+    s.ri(false, G_CMP, RDX, CLASS_HOST_ALL.to_u32())
+    s.jcc(CC_E, undefined)
+    s.ri(false, G_SUB, RDX, CLASS_FUNCTION.to_u32())
+    s.ri(false, G_CMP, RDX, (CLASS_BOUND - CLASS_FUNCTION).to_u32())
+    s.jcc(CC_BE, function)
+    s.bind(plain)
+    s.constant(RAX, js.sym.OBJECT.bits)
+    s.byte(0xC3)
+    s.bind(function)
+    s.constant(RAX, js.sym.FUNCTION.bits)
+    s.byte(0xC3)
+    s.bind(primitive)
+    s.ri(false, G_CMP, RDX, TAG_SPECIAL.to_u32())
+    s.jcc(CC_NE, unknown)
+    s.low(RAX, RAX)
+    s.ri(false, G_CMP, RAX, 1)
+    s.jcc(CC_B, undefined)
+    s.jcc(CC_E, plain)
+    s.ri(false, G_CMP, RAX, 3)
+    s.jcc(CC_A, unknown)
+    s.constant(RAX, js.sym.BOOLEAN.bits)
+    s.byte(0xC3)
+    s.bind(undefined)
+    s.constant(RAX, js.sym.UNDEFINED.bits)
+    s.byte(0xC3)
+    s.bind(unknown)
+    s.rr(false, I_XOR, RAX, RAX)
+    s.byte(0xC3)
+}
+
+/// `cached_slot` for reads (`find`) and for writes of the receiver's own properties (`own`): value in rax, which stays,
+/// site in rdi, heap address in rcx or 0.
+priv fn write_find(mut s: Asm, mut r: Routines) {
+    for write in [false, true] {
+        let none = s.fresh()
+        let several = s.fresh()
+        let found = s.fresh()
+        if write { r.own = s.here() } else { r.find = s.here() }
+        s.want_tag(RAX, TAG_OBJECT, none)
+        s.cell(R10, RAX, none)
+        s.rx(false, I_LOAD, RDX, R12, R10, 0)
+        s.rm(false, I_CMP, RDX, RDI, S_INHERITED)
+        s.jcc(CC_NE, several)
+        // A setter, or a property to add.
+        if write { s.jump(none) }
+        else {
+            s.rm(false, I_LOAD, RCX, RDI, S_EPOCH)
+            s.rm(false, I_CMP, RCX, R13, C_EPOCH)
+            s.jcc(CC_NE, several)
+            s.rm(false, I_LOAD, RCX, RDI, S_HOLDER)
+            s.rr(false, I_TEST, RCX, RCX)
+            s.jcc(CC_E, several)
+            s.mi(G_CMP, RDI, S_SLOT, ACCESS_SLOT)
+            s.jcc(CC_AE, none)
+            s.jump(found)
+        }
+        s.bind(several)
+        let hits: Vec<u32> = []
+        for i in 0u32..4 {
+            let l = s.fresh()
+            hits.push(l)
+            s.rm(false, I_CMP, RDX, RDI, S_SHAPES + i * 4)
+            s.jcc(CC_E, l)
+        }
+        s.bind(none)
+        s.rr(false, I_XOR, RCX, RCX)
+        s.byte(0xC3)
+        let own = s.fresh()
+        let watched = s.fresh()
+        for i in 0u32..4 {
+            s.bind(hits[i])
+            s.rm(false, I_LOAD, RCX, RDI, S_SLOTS + i * 4)
+            // test byte [rdi + S_WATCHED], bit
+            s.rm(false, 0xF6, 0, RDI, S_WATCHED)
+            s.byte(1 << i)
+            s.jcc(CC_E, own)
+            s.jump(watched)
+        }
+        s.bind(watched)
+        if write { s.jump(none) }
+        else {
+            s.rm(false, I_LOAD, RDX, RDI, S_EPOCH)
+            s.rm(false, I_CMP, RDX, R13, C_EPOCH)
+            s.jcc(CC_NE, none)
+            s.jump(found)
+        }
+        s.bind(own)
+        let spilled = s.fresh()
+        s.rr(false, I_TEST, RCX, RCX)
+        s.jcc(CC_S, spilled)
+        s.rr(true, I_ADD, RCX, R10)
+        s.bind(found)
+        s.rr(true, I_CMP, RCX, RBP)
+        s.jcc(CC_AE, none)
+        s.byte(0xC3)
+        s.bind(spilled)
+        s.ri(false, G_AND, RCX, 0x7FFF_FFFF)
+        s.rx(true, I_LOAD, R11, R12, R10, 8)
+        s.shift(true, G_SHR, R11, 32)
+        s.rr(true, I_ADD, RCX, R11)
+        s.jump(found)
+    }
+}
+
+/// Call the function in rax with `this` in rcx: rdi is the window for it, `this` and esi arguments, r9 the new frame,
+/// edx where the caller goes on, r8d the caller's register for the result. Comes back with carry when the interpreter
+/// has to make this call, and nothing has changed then; else the result is in rax.
+priv fn write_call(mut s: Asm, mut r: Routines) {
+    r.call = s.here()
+    let fail = s.fresh()
+    let ready = s.fresh()
+    s.mi(G_CMP, R13, C_FUEL, 1)
+    s.jcc(CC_LE, fail)
+    s.want_tag(RAX, TAG_OBJECT, fail)
+    s.cell(R10, RAX, fail)
+    s.byte_is(R12, R10, 4, CLASS_FUNCTION.to_u32())
+    s.jcc(CC_NE, fail)
+    s.rx(false, I_LOAD, R11, R12, R10, 16)
+    s.rm(false, I_CMP, R11, R13, C_FUNC_COUNT)
+    s.jcc(CC_AE, fail)
+    // Entries of `Jit.funcs` take 32 bytes.
+    s.shift(true, G_SHL, R11, 5)
+    s.rm(true, I_ADD, R11, R13, C_FUNCS)
+    s.rm(true, 0x81, G_CMP, R11, 0)
+    s.word(0)
+    s.jcc(CC_E, fail)
+    s.rm(false, I_LOAD, R10, R11, JF_REALM)
+    s.rm(false, I_CMP, R10, R13, C_REALM)
+    s.jcc(CC_NE, fail)
+    s.rm(false, I_LOAD, R10, R13, C_DEPTH)
+    s.rm(false, I_CMP, R10, R13, C_MAX_DEPTH)
+    s.jcc(CC_AE, fail)
+    s.rm(false, I_LOAD, R10, R11, JF_REGS)
+    s.rx(true, I_LEA, R10, R9, R10, 0)
+    s.rm(true, I_CMP, R10, R13, C_STACK_END)
+    s.jcc(CC_A, fail)
+    // `this`, as `push_frame` makes it, except that wrapping a primitive is left to that.
+    s.rm(true, I_STORE, RCX, R13, C_TARGET)
+    s.rm(false, I_LOAD, R10, R11, JF_FLAGS)
+    s.rr(false, I_TEST, R10, R10)
+    s.jcc(CC_E, ready)
+    let global = s.fresh()
+    let undefined = s.fresh()
+    s.ri(false, G_CMP, R10, JIT_GLOBAL_THIS)
+    s.jcc(CC_E, global)
+    s.ri(false, G_CMP, R10, JIT_NO_THIS)
+    s.jcc(CC_E, undefined)
+    s.mov(R10, RCX)
+    s.shift(true, G_SHR, R10, 48)
+    s.ri(false, G_CMP, R10, TAG_OBJECT.to_u32())
+    s.jcc(CC_E, ready)
+    s.mov(R10, RCX)
+    s.ri(true, G_OR, R10, 1)
+    s.constant(RCX, NULL.bits)
+    s.rr(true, I_CMP, R10, RCX)
+    s.jcc(CC_NE, fail)
+    s.bind(global)
+    s.rm(true, I_LOAD, RCX, R13, C_GLOBAL)
+    s.jump(ready)
+    s.bind(undefined)
+    s.constant(RCX, UNDEFINED.bits)
+    s.bind(ready)
+    s.mi(G_SUB, R13, C_FUEL, 1)
+    s.rm(true, I_STORE, RAX, RDI, 0)
+    s.rm(true, I_LOAD, R10, R13, C_TARGET)
+    s.rm(true, I_STORE, R10, RDI, 8)
+    s.constant(R10, UNDEFINED.bits)
+    s.rm(true, I_STORE, R10, R9, 0)
+    s.rm(true, I_STORE, R10, R9, 32)
+    s.rm(true, I_STORE, RCX, R9, 16)
+    s.rm(true, I_STORE, RAX, R9, 24)
+    s.low(R10, RAX)
+    s.rx(true, I_LOAD, R10, R12, R10, 24)
+    s.rm(true, I_STORE, R10, R9, 8)
+    s.rm(true, I_LOAD, R10, R13, C_CURRENT)
+    s.rm(false, I_STORE, RDX, R10, FR_PC)
+    s.ri(true, G_ADD, R10, 32)
+    s.rm(true, I_STORE, R10, R13, C_CURRENT)
+    s.rm(false, I_STORE, R8, R10, FR_DST)
+    s.rm(false, I_STORE, RSI, R10, FR_ARGC)
+    s.rm(true, I_LEA, RDX, RDI, 16)
+    s.rm(true, I_STORE, RDX, R10, FR_ARGS)
+    s.rm(false, I_LOAD, RAX, R11, JF_NUMBER)
+    s.rm(false, I_STORE, RAX, R10, FR_FUNC)
+    s.mi(G_ADD, R13, C_DEPTH, 1)
+    s.mov(RBX, R9)
+    s.low(RCX, RSI)
+    // jmp [r11]
+    s.rm(false, 0xFF, 4, R11, 0)
+    s.bind(fail)
+    s.byte(0xF9)
+    s.byte(0xC3)
+}

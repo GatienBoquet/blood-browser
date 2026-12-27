@@ -1,0 +1,55 @@
+/// The only place that makes memory executable. Pages are writable or executable, never both.
+namespace native
+
+pub shareable extern service System {
+    @target(os: "linux")
+    fn mmap(hint: u64, bytes: u64, prot: i32, flags: i32, fd: i32, off: u64) -> u64 = "mmap";
+    @target(os: "linux")
+    fn mprotect(at: u64, bytes: u64, prot: i32) -> i32 = "mprotect";
+    @target(os: "linux")
+    fn munmap(at: u64, bytes: u64) -> i32 = "munmap";
+    @indirect fn enter(fp: u64, mut c: js.JitContext, @ptr mut stack: [js.Value], @ptr mut heap: [u64], @ptr mut sites: [js.Site], @ptr mut frames: [js.JitFrame], @ptr funcs: [js.JitFunc]);
+}
+
+const PAGE: u64 = 4096
+/// Room for the code of a runtime. Nothing more is compiled when it's full.
+const SIZE: u64 = 16 << 20
+
+/// Address space for machine code, filled from the start.
+pub linear struct Region { priv at: u64, pub used: u64 }
+
+pub fn Region.new() -> Region needs { System } {
+    // Private, anonymous, without a reservation of memory, and nothing may touch it yet.
+    let at = System.mmap(0, SIZE, 0, 0x4022, -1, 0)
+    Region { at: if at >= 0xFFFF_FFFF_FFFF_F000 { 0 } else { at }, used: 0 }
+}
+
+pub fn Region.close(move r: Region) needs { System } {
+    let Region { at, used: _ } = move r
+    if at != 0 { let _ = System.munmap(at, SIZE) }
+}
+
+/// Add `code` and answer its address, or 0 when it can't be. Without code, where the next would go. The pages it touches
+/// can't run meanwhile, which is fine: whoever asks isn't in there.
+pub fn Region.place(mut r: Region, code: [u8]) -> u64 needs { System, std.Unsafe } {
+    if r.at == 0 || code.len > SIZE - r.used { return 0 }
+    let to = r.at + r.used
+    if code.len == 0 { return to }
+    let from = to / PAGE * PAGE
+    let size = (to + code.len + PAGE - 1) / PAGE * PAGE - from
+    if System.mprotect(from, size, 3) != 0 { return 0 }
+    let p = std.ffi.MutPtr.from_raw<u8>(to)
+    for i in 0..code.len { p.write_at(i, code[i]) }
+    if System.mprotect(from, size, 5) != 0 { return 0 }
+    r.used += (code.len + 15) / 16 * 16
+    to
+}
+
+/// `rt.eval_script`, with functions compiled into `r` once they were called or looped more than `warm` times. A runtime
+/// keeps to one region, which has to last as long as it's given to `eval`.
+pub fn eval(mut rt: js.Runtime, mut r: Region, source: str, name: str, warm: u32) -> js.Value needs { System, std.Unsafe } fails { js.Throw } {
+    if !js.jit_supported() { return rt.eval_script(source, name)? }
+    rt.jit.warm = warm
+    rt.eval_native(source, name, { code => r.place(code) },
+        { at, mut c, mut stack, mut heap, mut sites, mut frames, funcs => System.enter(at, mut c, mut stack, mut heap, mut sites, mut frames, funcs) })?
+}

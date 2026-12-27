@@ -1,0 +1,7 @@
+Package {
+    name: "jsprobenative"
+    entry: "jsprobenative.main"
+    caps: [.Fs, .Stdio, .Env]
+    ffi: Ffi { symbols: ["mmap", "mprotect", "munmap", "@indirect"] }
+    deps: [Dep { name: "native", allow_ffi: true }, Dep { name: "engine" }, Dep { name: "net" }]
+}

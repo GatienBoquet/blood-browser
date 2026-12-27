@@ -1,0 +1,214 @@
+/// The part of an x86-64 assembler that `jit.blood` needs. Two streams are written side by side: what usually runs,
+/// and the rare continuations, which end up behind it.
+namespace js
+
+priv const RAX: u32 = 0
+priv const RCX: u32 = 1
+priv const RDX: u32 = 2
+priv const RBX: u32 = 3
+priv const RSP: u32 = 4
+priv const RBP: u32 = 5
+priv const RSI: u32 = 6
+priv const RDI: u32 = 7
+priv const R8: u32 = 8
+priv const R9: u32 = 9
+priv const R10: u32 = 10
+priv const R11: u32 = 11
+priv const R12: u32 = 12
+priv const R13: u32 = 13
+priv const R14: u32 = 14
+priv const R15: u32 = 15
+
+/// Condition codes, as `jcc` and `setcc` number them. The lowest bit turns one into its opposite.
+priv const CC_O: u32 = 0
+priv const CC_B: u32 = 2
+priv const CC_AE: u32 = 3
+priv const CC_E: u32 = 4
+priv const CC_NE: u32 = 5
+priv const CC_BE: u32 = 6
+priv const CC_A: u32 = 7
+priv const CC_S: u32 = 8
+priv const CC_P: u32 = 10
+priv const CC_L: u32 = 12
+priv const CC_GE: u32 = 13
+priv const CC_LE: u32 = 14
+priv const CC_G: u32 = 15
+
+/// Opcodes with a register and a register or memory operand; 0x0F in the second byte and a prefix in the third.
+priv const I_ADD: u32 = 0x03
+priv const I_OR: u32 = 0x0B
+priv const I_AND: u32 = 0x23
+priv const I_SUB: u32 = 0x2B
+priv const I_XOR: u32 = 0x33
+priv const I_CMP: u32 = 0x3B
+priv const I_TEST: u32 = 0x85
+priv const I_STORE: u32 = 0x89
+priv const I_LOAD: u32 = 0x8B
+priv const I_LEA: u32 = 0x8D
+priv const I_IMUL: u32 = 0x0FAF
+priv const I_CMOVBE: u32 = 0x0F46
+priv const I_CVTSI2SD: u32 = 0xF20F2A
+priv const I_CVTTSD2SI: u32 = 0xF20F2C
+priv const I_ADDSD: u32 = 0xF20F58
+priv const I_MULSD: u32 = 0xF20F59
+priv const I_SUBSD: u32 = 0xF20F5C
+priv const I_DIVSD: u32 = 0xF20F5E
+priv const I_UCOMISD: u32 = 0x660F2E
+/// Between a general register (the operand) and an xmm register.
+priv const I_MOVQ_TO: u32 = 0x660F6E
+priv const I_MOVQ_FROM: u32 = 0x660F7E
+
+/// Groups that take an immediate: the number is the `reg` field.
+priv const G_ADD: u32 = 0
+priv const G_OR: u32 = 1
+priv const G_AND: u32 = 4
+priv const G_SUB: u32 = 5
+priv const G_XOR: u32 = 6
+priv const G_CMP: u32 = 7
+priv const G_SHL: u32 = 4
+priv const G_SHR: u32 = 5
+priv const G_SAR: u32 = 7
+
+priv const COLD: u32 = 0x8000_0000
+
+/// Labels are numbers of `labels`: an offset in the first stream, or in the second with `COLD`.
+struct Asm {
+    hot: Vec<u8> = []
+    cold: Vec<u8> = []
+    aside: bool = false
+    labels: Vec<u32> = []
+    /// Where a 32-bit distance to a label goes: offset, as in `labels`, and label.
+    jumps: Vec<(u32, u32)> = []
+    /// The same for routines at a fixed offset of the code region.
+    calls: Vec<(u32, u32)> = []
+}
+
+fn Asm.byte(mut s: Asm, x: u32) { if s.aside { s.cold.push(x.to_u8()) } else { s.hot.push(x.to_u8()) } }
+
+fn Asm.word(mut s: Asm, x: u32) { for i in 0u32..4 { s.byte((x >> (i * 8)) & 255) } }
+
+fn Asm.here(s: Asm) -> u32 { if s.aside { s.cold.len().to_u32() | COLD } else { s.hot.len().to_u32() } }
+
+fn Asm.fresh(mut s: Asm) -> u32 {
+    s.labels.push(NIL)
+    s.labels.len().to_u32() - 1
+}
+
+fn Asm.several(mut s: Asm, n: u32) -> Vec<u32> {
+    let first = s.labels.len().to_u32()
+    for _ in 0u32..n { s.labels.push(NIL) }
+    let out: Vec<u32> = []
+    for i in 0u32..n { out.push(first + i) }
+    move out
+}
+
+fn Asm.bind(mut s: Asm, label: u32) {
+    let at = s.here()
+    s.labels[label] = at
+}
+
+fn Asm.start(mut s: Asm, wide: bool, op: u32, reg: u32, index: u32, base: u32) {
+    if op > 0xFFFF { s.byte(op >> 16) }
+    let rex = (if wide { 8 } else { 0 }) | ((reg >> 3) << 2) | ((index >> 3) << 1) | (base >> 3)
+    if rex != 0 { s.byte(0x40 | rex) }
+    if op > 0xFF { s.byte(0x0F) }
+    s.byte(op & 255)
+}
+
+/// `reg` with the register `rm`.
+fn Asm.rr(mut s: Asm, wide: bool, op: u32, reg: u32, rm: u32) {
+    s.start(wide, op, reg, 0, rm)
+    s.byte(0xC0 | ((reg & 7) << 3) | (rm & 7))
+}
+
+/// `reg` with memory at `base + disp`.
+fn Asm.rm(mut s: Asm, wide: bool, op: u32, reg: u32, base: u32, disp: u32) {
+    s.start(wide, op, reg, 0, base)
+    let short = disp < 128 || disp >= 0xFFFF_FF80
+    s.byte((if short { 0x40 } else { 0x80 }) | ((reg & 7) << 3) | (base & 7))
+    if base & 7 == 4 { s.byte(0x24) }
+    if short { s.byte(disp & 255) } else { s.word(disp) }
+}
+
+/// `reg` with memory at `base + index * 8 + disp`.
+fn Asm.rx(mut s: Asm, wide: bool, op: u32, reg: u32, base: u32, index: u32, disp: u32) {
+    s.start(wide, op, reg, index, base)
+    s.byte(0x80 | ((reg & 7) << 3) | 4)
+    s.byte(0xC0 | ((index & 7) << 3) | (base & 7))
+    s.word(disp)
+}
+
+/// `rm op= value`, with the value's sign extended.
+fn Asm.ri(mut s: Asm, wide: bool, group: u32, rm: u32, value: u32) {
+    s.start(wide, 0x81, 0, 0, rm)
+    s.byte(0xC0 | (group << 3) | (rm & 7))
+    s.word(value)
+}
+
+/// 32 bits of memory with a value.
+fn Asm.mi(mut s: Asm, group: u32, base: u32, disp: u32, value: u32) {
+    s.rm(false, 0x81, group, base, disp)
+    s.word(value)
+}
+
+fn Asm.shift(mut s: Asm, wide: bool, group: u32, rm: u32, by: u32) {
+    s.start(wide, 0xC1, 0, 0, rm)
+    s.byte(0xC0 | (group << 3) | (rm & 7))
+    s.byte(by)
+}
+
+fn Asm.mov(mut s: Asm, to: u32, from: u32) { s.rr(true, I_LOAD, to, from) }
+/// The lower half of `from`; the upper half of `to` becomes zero.
+fn Asm.low(mut s: Asm, to: u32, from: u32) { s.rr(false, I_LOAD, to, from) }
+
+fn Asm.constant(mut s: Asm, to: u32, x: u64) {
+    let wide = x > 0xFFFF_FFFF
+    let rex = (if wide { 8 } else { 0 }) | (to >> 3)
+    if rex != 0 { s.byte(0x40 | rex) }
+    s.byte(0xB8 | (to & 7))
+    s.word((x & 0xFFFF_FFFF).to_u32())
+    if wide { s.word((x >> 32).to_u32()) }
+}
+
+fn Asm.jump(mut s: Asm, label: u32) {
+    s.byte(0xE9)
+    let at = s.here()
+    s.jumps.push((at, label))
+    s.word(0)
+}
+
+fn Asm.jcc(mut s: Asm, cc: u32, label: u32) {
+    s.byte(0x0F)
+    s.byte(0x80 | cc)
+    let at = s.here()
+    s.jumps.push((at, label))
+    s.word(0)
+}
+
+/// `call` a routine of the region, or with `jump` go there.
+fn Asm.routine(mut s: Asm, offset: u32, jump: bool = false) {
+    s.byte(if jump { 0xE9 } else { 0xE8 })
+    let at = s.here()
+    s.calls.push((at, offset))
+    s.word(0)
+}
+
+/// Both streams as they will stand at offset `at` of the region. Answers nothing when a label was never placed.
+@overflow(wrap)
+fn Asm.finish(mut s: Asm, at: u32) -> Option<Vec<u8>> {
+    let split = s.hot.len().to_u32()
+    let out: Vec<u8> = s.hot.clone()
+    for x in s.cold { out.push(x) }
+    for j in s.jumps {
+        let to = s.labels[j.1]
+        if to == NIL { return .None }
+        put_word(mut out, flat(j.0, split), flat(to, split) - flat(j.0, split) - 4)
+    }
+    for c in s.calls { put_word(mut out, flat(c.0, split), c.1 - (at + flat(c.0, split) + 4)) }
+    .Some(move out)
+}
+
+/// Offset in both streams put together.
+priv fn flat(at: u32, split: u32) -> u32 { if at & COLD != 0 { split + (at & ~COLD) } else { at } }
+
+priv fn put_word(mut out: Vec<u8>, at: u32, x: u32) { for i in 0u32..4 { out[at + i] = ((x >> (i * 8)) & 255).to_u8() } }

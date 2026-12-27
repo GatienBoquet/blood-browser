@@ -1,0 +1,105 @@
+/// Each script runs interpreted and with every function compiled at its first call, and has to give the same.
+namespace native
+
+priv fn both(src: str, expected: str) needs { System, std.Unsafe } fails { std.sys.IoError } { with(src, expected, false, 2_000_000_000)? }
+
+priv fn with(src: str, expected: str, stress: bool, limit_ns: u64) needs { System, std.Unsafe } fails { std.sys.IoError } {
+    for compiled in [false, true] {
+        let rt = js.Runtime.new()?
+        let r = Region.new()
+        defer { rt.close(); r.close() }
+        rt.gc_stress = stress
+        rt.set_deadline(std.perf.now_ns() + limit_ns)
+        let got = try {
+            let v = if compiled { eval(mut rt, mut r, src, "test.js", 0)? } else { rt.eval_script(src, "test.js")? }
+            rt.to_text(v)?
+        } catch { js.Throw { v } => rt.format_uncaught(v) }
+        assert "$compiled $got" == "$compiled $expected"
+        if compiled && js.jit_supported() { assert rt.jit.compiled > 0 }
+    }
+}
+
+test "numbers: integers, overflow, doubles, signed zero and NaN" {
+    provide { std.Unsafe } { provide { System } {
+        both("function f(a,b){return [a+b,a-b,a*b,a/b,a%b,a&b,a|b,a^b,a<<b,a>>b,a>>>b].join()} f(1,2);f(7,3)", "10,4,21,2.3333333333333335,1,3,7,4,56,0,0")?
+        both("function f(a,b){return a+b} f(1,2); f(2147483647,1)+f(-2147483648,-1)+f(.5,.25)", "-0.25")?
+        both("function f(a,b){return a*b} f(1,2); [f(65536,65536),1/f(0,-1),f(-3,7),f(0/0,1),f(1e308,10)].join()", "4294967296,-Infinity,-21,NaN,Infinity")?
+        both("function f(a,b){return a%b} f(1,2); [f(-4,2)===0&&1/f(-4,2),f(5,0),f(5.5,2),f(-2147483648,-1)].join()", "-Infinity,NaN,1.5,0")?
+        both("function f(a){return [-a,~a,+a,!a,a>>>0,a|0].join()} f(1); f(-5)+f(0)", "5,4,-5,false,4294967291,-50,-1,0,true,0,0")?
+        both("function f(a,b){return [a<b,a<=b,a>b,a>=b,a==b,a!=b,a===b,a!==b].map(Number).join('')} f(1,2)+f(2,2)+f(1.5,1)+f(0/0,1)+f(0/0,0/0)+f(-0,0)", "110001010101101000110101000001010000010101011010")?
+        both("function f(n){let i=0,s=0;for(;i<n;i++)s+=i*.5;return s} f(3);f(1000)", "249750")?
+        both("function f(){let x=2147483646;x++;x++;let y=-2147483648;y--;return x+','+y} f();f()", "2147483648,-2147483649")?
+    } }
+}
+
+test "equality and truth of values of every kind" {
+    provide { std.Unsafe } { provide { System } {
+        let values = "const v=[undefined,null,true,false,0,1,-0,.5,NaN,'','a','ab',1n,0n,2n,{},[],()=>1,Symbol.iterator];const w=v.slice();w[15]=v[15];"
+        both("${values}function eq(a,b){return a===b?1:0} function ne(a,b){return a!==b?1:0} let s=0,t=0;for(const a of v)for(const b of w){s+=eq(a,b);t+=ne(a,b)} s+','+t", "20,341")?
+        both("${values}function eq(a,b){return a==b?1:0} let s='';for(const a of v.slice(0,15)){let n=0;for(const b of w.slice(0,15))n+=eq(a,b);s+=n+' '} s", "2 2 3 5 5 3 5 1 0 5 1 1 3 5 1 ")?
+        both("${values}function t(a){return a?1:0} function n(a){return !a} v.map(t).join('')+v.map(n).filter(Boolean).length", "00100101001110111118")?
+        both("${values}function t(a){return typeof a} v.map(t).join()", "undefined,object,boolean,boolean,number,number,number,number,number,string,string,string,bigint,bigint,bigint,object,object,function,symbol")?
+        both("function f(a){return (a==null)+','+(a===null)+','+(a!=null)+','+(a??'x')} f(1)+f(null)+f(undefined)", "false,false,true,1true,true,false,xtrue,false,false,x")?
+    } }
+}
+
+test "properties: caches with one and several shapes, prototypes, accessors, transitions, lengths" {
+    provide { std.Unsafe } { provide { System } {
+        both("function g(o){return o.x} let r=[];for(const o of [{x:1},{y:1,x:2},{a:1,b:1,x:3},{x:4,z:0},{q:0,x:5},Object.create({x:6}),{get x(){return 7}},{}]){r.push(g(o),g(o),g(o))} r.join()", "1,1,1,2,2,2,3,3,3,4,4,4,5,5,5,6,6,6,7,7,7,,,")?
+        both("function s(o,v){o.x=v;return o.x} let a={x:1},b=Object.freeze({x:2}),c={set x(v){this.y=v},get x(){return this.y*2}},d={};[s(a,5),s(a,6),s(b,7),s(c,4),s(c,5),s(d,1),s(d,2),s(a,8)].join()", "5,6,2,8,10,1,2,8")?
+        both("let p={x:1},o=Object.create(p);function f(){return o.x} let r=[f(),f(),f()];p.x=2;r.push(f());o.x=3;r.push(f());delete o.x;delete p.x;r.push(f());r.join()", "1,1,1,2,3,")?
+        both("function n(o){return o.length} n([1,2,3])+n('abcd')+n({length:5})+n([])+n(new Uint8Array(6))", "18")?
+        both("function f(o){return o.x} f({x:1});f({x:1});try{f(null)}catch(e){e.name+': '+e.message}", "TypeError: Cannot read properties of null (reading 'x')")?
+        both("function P(a){this.a=a;this.b=a+1} P.prototype.sum=function(){return this.a+this.b}; let s=0;for(let i=0;i<50;i++)s+=new P(i).sum(); s", "2500")?
+    } }
+}
+
+test "elements: holes, ends, frozen and typed arrays, strings" {
+    provide { std.Unsafe } { provide { System } {
+        both("function g(a,i){return a[i]} let a=[1,,3];[g(a,0),g(a,1),g(a,2),g(a,3),g(a,-1),g('xyz',1),g(new Float64Array([.5]),0),g({k:9},'k')].join()", "1,,3,,,y,0.5,9")?
+        both("function s(a,i,v){a[i]=v;return a[i]} let a=[1,2];[s(a,0,5),s(a,2,6),s(a,1,7),s(Object.freeze([1]),0,2),a.join('')].join()", "5,6,7,1,576")?
+    } }
+}
+
+test "calls: this, missing and extra arguments, recursion, methods, natives, tail calls" {
+    provide { std.Unsafe } { provide { System } {
+        both("function fib(n){return n<2?n:fib(n-1)+fib(n-2)} fib(18)", "2584")?
+        both("'use strict';function f(a,b,c){return [a,b,c,arguments.length].join()} function g(){return f(1)+f(1,2,3,4)} g();g()", "1,,,11,2,3,4")?
+        both("function t(){return typeof this+(this===globalThis)} function u(){'use strict';return typeof this} function g(){return t()+u()+t.call(5)+u.call(5)} g();g()", "objecttrueundefinedobjectfalsenumber")?
+        both("const o={v:3,m(){return this.v},a(){return (()=>this.v)()}};function g(){return o.m()+o.a()} g();g();g()", "6")?
+        both("function r(n){return n==0?0:1+r(n-1)} r(10)+r(5000)", "5010")?
+        both("function r(n){return 1+r(n+1)} try{r(0)}catch(e){e.name}", "RangeError")?
+        both("'use strict';function e(n){return n==0?'even':o(n-1)} function o(n){return n==0?'odd':e(n-1)} e(100001)", "odd")?
+        both("let n=0;function f(x){n+=x;return g(x)} function g(x){return x>0?f(x-1):n} function h(){let a=f(3),b=[3,1,2].sort((p,q)=>p-q).join('');return a+b} h()+h()", "612312123")?
+        both("class A{constructor(x){this.x=x} get y(){return this.x*2}} class B extends A{constructor(){super(4)} z(){return this.y+super.y}} let s=0;for(let i=0;i<5;i++)s+=new B().z(); s", "80")?
+    } }
+}
+
+test "names: scopes, dead zones, top level, switch and loops" {
+    provide { std.Unsafe } { provide { System } {
+        both("function c(){let n=0;return {up(){return ++n},get(){return n}}} let a=c(),b=c();for(let i=0;i<9;i++)a.up();b.up();a.get()+','+b.get()", "9,1")?
+        both("function f(){return z} let r=[];try{f()}catch(e){r.push(e.name)} let z=1;r.push(f());z=2;r.push(f());r.join()", "ReferenceError,1,2")?
+        both("const k=1;function f(){k=2} try{f()}catch(e){e.name}", "TypeError")?
+        both("let fs=[];for(let i=0;i<4;i++)fs.push(()=>i++);fs.map(f=>f()+f()).join()", "1,3,5,7")?
+        both("function f(x){switch(x){case 1:return 'a';case 'b':return 'b';case 2.5:return 'c';case null:return 'd';default:return 'e'}} [1,'b',2.5,null,undefined,7].map(f).join('')", "abcdee")?
+        both("function f(o){let s='';for(let k in o)s+=k+o[k];for(const [a,b] of Object.entries(o))s+=a+b;return s} f({a:1});f({x:1,y:2})", "x1y2x1y2")?
+        both("var g=1;function f(){g+=1;return g} f();f();globalThis.g=10;f()", "11")?
+    } }
+}
+
+test "exceptions cross native frames, with finally and the right place" {
+    provide { std.Unsafe } { provide { System } {
+        both("function t(n){if(n==0)throw new Error('x');return 1+t(n-1)} function f(){let s='';try{t(5)}catch(e){s+=e.message}finally{s+='f'} return s} f()+f()", "xfxf")?
+        both("function a(){return b()}\nfunction b(){return 1+c()}\nfunction c(){return null.x}\ntry{a()}catch(e){e.stack.split('\\n').slice(1,4).map(l=>l.trim().replace(/.*:(\\d+):\\d+.*/,'$$1')).join()}", "3,2,1")?
+        both("function f(i){for(;;){try{if(i>3)return i;i++;continue}finally{i+=.5}}} f(0)", "4.5")?
+        both("function* g(n){for(let i=0;i<n;i++)yield i} let s=0;for(const x of g(10))s+=x; async function h(){return s} h();s", "45")?
+    } }
+}
+
+test "a compiled loop still ends at the deadline, and collections see its values" {
+    provide { std.Unsafe } { provide { System } {
+        with("let i=0;while(true){i=(i+1)&1023}", "RangeError: Script execution timed out", false, 50_000_000)?
+        with("function f(){return f2()+1} function f2(){for(let i=0;i<1e9;i++);return 1} for(;;)f()", "RangeError: Script execution timed out", false, 50_000_000)?
+        with("function mk(i){return {v:'s'+i,n:{i}}} function sum(l){let t=0;for(let i=0;i<l.length;i++)t+=l[i].n.i+l[i].v.length;return t} let l=[];for(let i=0;i<60;i++){l.push(mk(i));mk(i)} sum(l)", "1940", true, 20_000_000_000)?
+    } }
+}

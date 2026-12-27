@@ -1,0 +1,7 @@
+/// Pages for machine code. The engine has no such authority: a program that has some lends it to `js.Runtime.eval_native`.
+Package {
+    name: "native"
+    caps: []
+    ffi: Ffi { symbols: ["mmap", "mprotect", "munmap", "@indirect"] }
+    deps: [Dep { name: "engine" }]
+}
