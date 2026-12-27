@@ -1,6 +1,7 @@
 name: Perf
 # A push to perf/** runs perf/job.sh if the branch has one (profiling on the released browser, minutes),
-# and builds the branch and compares it when the commit message has [build].
+# builds the branch and compares it when the commit message has [build], and runs the unit tests of the packages
+# that it changes since v0.1.4 when the message has [test] (perf/tests.txt, if there, names them instead).
 on:
   push:
     branches: ['perf/**']
@@ -39,3 +40,24 @@ jobs:
       - run: node tests/smoke/smoke.mjs perf/new/bin/blood-browser --js
         continue-on-error: true
       - run: NODE_ENV=production node perf/bench.mjs chromium stock new
+  test:
+    if: contains(github.event.head_commit.message, '[test]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - run: packaging/ci/provision-compiler-memory.sh
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation > /dev/null
+          ./install.sh toolchain
+      - env: { BLOOD_TEST_COHORT: 1, BLOOD_TEST_VM: 1 }
+        run: |
+          export PATH="$HOME/.blood/bin:$PATH"
+          if [ -f perf/tests.txt ]; then packages=$(cat perf/tests.txt)
+          else packages=$(git diff --name-only 500977a HEAD -- pkg | cut -d/ -f2 | sort -u); fi
+          echo "Packages: $packages"
+          failed=
+          for p in $packages; do echo "::group::$p"; time blood test "pkg/$p" || failed="$failed $p"; echo "::endgroup::"; done
+          [ -z "$failed" ] || { echo "FAILED TESTS IN:$failed"; exit 1; }
