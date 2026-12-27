@@ -1,0 +1,27 @@
+namespace app
+
+test "late frames of an old page are dropped up to the exact acknowledgement" {
+    let late = std.bytes.Bytes.new()
+    push_frame(mut late, FRAME_CDP, 3, b"{\"id\":46,\"result\":{}}")
+    push_frame(mut late, FRAME_CTL, 0, b"{\"op\":\"info\"}")
+    let dropped = late.len()
+    late.push_bytes(turn_marker(7, FRAME_READY))
+    assert skip_late(late.view_of(), 7) is .Clean
+    assert skip_late(late.view_of(), 8) is .Bad
+    // However the bytes are split, only whole frames go and nothing is taken for the marker.
+    for n in 0..late.len() {
+        let used = match skip_late(late.view_range(0, n), 7) { .More(at) => at, _ => std.u64.MAX }
+        assert used <= n && used <= dropped
+    }
+    late.push_byte(0)
+    assert skip_late(late.view_of(), 7) is .Bad
+}
+
+test "a marker inside an old page's answer is only text, and a bad length ends the worker" {
+    let data = std.bytes.Bytes.new()
+    push_frame(mut data, FRAME_CDP, 3, turn_marker(7, FRAME_READY).view_of())
+    let used = match skip_late(data.view_of(), 7) { .More(at) => at, _ => 0 }
+    assert used == data.len()
+    assert skip_late(b"\x04\0\0\0\x01", 7) is .Bad
+    assert skip_late(b"\xff\xff\xff\x7f\x01", 7) is .Bad
+}

@@ -8,12 +8,16 @@ priv const TAG_SPARE: u64 = 1u64 << 61
 priv const MAX_SPARES: u64 = 2
 priv const CLEANUP_NS: u64 = 200_000_000
 priv const PARK_NS: u64 = 10_000_000_000
+/// How much an old page may still have been saying when it was told to go.
+priv const MAX_LATE: u64 = 1_048_576
 
 priv struct Spare {
     pid: i32
     fd: i32
     ticket: u64
     until: u64
+    /// The unfinished frame at the end of what came since the ticket, and how much came in all.
+    late: std.bytes.Bytes = std.bytes.Bytes.new()
     received: u64 = 0
     ready: bool = false
 }
@@ -65,22 +69,47 @@ priv fn park_page(mut f: Front, t: u64) -> bool needs { std.sys.Poll, Sys } {
     true
 }
 
-/// Compare even split markers exactly. Unexpected data (including old
-/// events racing close) is never forwarded to the next owner.
+/// What an old page had already sent when its ticket reached it, such as the answer to a command its
+/// client no longer waits for, comes before the marker. Nobody gets it: whole frames are dropped
+/// unread. The marker must be exact, for this ticket, and the last thing on the wire.
+priv enum Late { More(u64), Clean, Bad }
+
+priv fn skip_late(data: [u8], ticket: u64) -> Late {
+    let at: u64 = 0
+    while data.len() - at >= 5 {
+        let n = std.bytes.load_u32_le(data, at).to_u64()
+        if n < 5 || n > MAX_LATE { return .Bad }
+        let end = at + 4 + n
+        if data[at + 4] == FRAME_READY {
+            let marker = turn_marker(ticket, FRAME_READY)
+            if n + 4 != marker.len() || data.len() > end { return .Bad }
+            if data.len() < end { break }
+            return if marker.view_of() == data[at..end] { .Clean } else { .Bad }
+        }
+        if data.len() < end { break }
+        at = end
+    }
+    .More(at)
+}
+
+/// Nothing an old page sent is ever forwarded to the next owner.
 priv fn accept_clean(mut f: Front, i: u64) -> bool needs { Sys } {
     if f.spares[i].ready || std.perf.now_ns() >= f.spares[i].until { return false }
-    let n = Sys.recv(f.spares[i].fd, mut f.scratch.slice_mut(0, 64), MSG_DONTWAIT) catch {
+    let n = Sys.recv(f.spares[i].fd, mut f.scratch.slice_mut(0, 65_536), MSG_DONTWAIT) catch {
         std.os.Errno { code } => return code == std.os.EAGAIN || code == std.os.EINTR
     }
-    let expected = turn_marker(f.spares[i].ticket, FRAME_READY)
-    let at = f.spares[i].received
-    if n <= 0 || at + n.to_u64() > expected.len() { return false }
-    let end = at + n.to_u64()
-    if !expected.view_range(at, end).eq(f.scratch.view_range(0,n.to_u64())) { return false }
-    f.spares[i].received = end
-    if end == expected.len() {
-        f.spares[i].ready = true
-        f.spares[i].until = std.perf.now_ns() + PARK_NS
+    if n <= 0 { return false }
+    f.spares[i].received += n.to_u64()
+    if f.spares[i].received > MAX_LATE { return false }
+    f.spares[i].late.push_bytes(f.scratch.view_range(0, n.to_u64()))
+    match skip_late(f.spares[i].late.view_of(), f.spares[i].ticket) {
+        .Bad => return false
+        .More(used) => f.spares[i].late.consume(used)
+        .Clean => {
+            f.spares[i].late = std.bytes.Bytes.new()
+            f.spares[i].ready = true
+            f.spares[i].until = std.perf.now_ns() + PARK_NS
+        }
     }
     true
 }

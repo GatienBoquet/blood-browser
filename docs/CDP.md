@@ -44,8 +44,9 @@ target for up to 8 ms while the previous group cleans up, then starts
 a fresh worker if needed. No new target state is sent to a retiring
 process. A private, generation-specific acknowledgement is valid only
 after the old page, input channels and network state are destroyed.
+What the old page had sent before it read its ticket is dropped unread.
 A process that misses the 200 ms cleanup deadline, crashes, returns
-unexpected bytes, fails a command or request, hits a script limit or
+a wrong acknowledgement or more than 1 MiB before it, fails a command or request, hits a script limit or
 fails the clean-baseline checks is discarded. So are processes after
 64 pages, above 48 MiB idle RSS or above 96 MiB peak RSS. Unused workers
 expire after 10 s; a drained private service or driver uses a short grace.
