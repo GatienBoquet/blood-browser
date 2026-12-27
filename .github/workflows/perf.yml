@@ -50,4 +50,4 @@ jobs:
       - run: packaging/ci/provision-compiler-memory.sh
       - run: sudo apt-get update -qq; sudo apt-get install -y -qq clang lld fonts-liberation > /dev/null; ./install.sh toolchain
       # With four threads the compiler of these tests needs over 20 GB.
-      - run: PATH="$HOME/.blood/bin:$PATH" BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 BLOOD_THREADS=2 BLOOD_JOBS=2 blood test pkg/net apps --slowest 10
+      - run: PATH="$HOME/.blood/bin:$PATH" BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 BLOOD_THREADS=2 BLOOD_JOBS=2 blood test pkg/net pkg/app --slowest 10
