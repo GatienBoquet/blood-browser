@@ -364,7 +364,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                 rt.stack[dst] = result
             }
             JFCMP => {
-                // Only comparisons: `==` to `>=`, 12 to 19.
+                // Comparisons, `==` to `>=`, 12 to 19, and the tests of bits that `bits_test` makes.
                 let k = ins >> 24
                 let x = rt.stack[dst]
                 if c == NIL {
@@ -382,6 +382,8 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     let left = x.as_int()
                     let right = y.as_int()
                     holds = match k {
+                        5 | 9 => left & right != 0
+                        6 | 10 => left & right == 0
                         12 | 14 => left == right
                         13 | 15 => left != right
                         16 => left < right
@@ -389,7 +391,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                         18 => left > right
                         _ => left >= right
                     }
-                } else if x.is_number() && y.is_number() {
+                } else if k >= 12 && x.is_number() && y.is_number() {
                     let left = x.as_num()
                     let right = y.as_num()
                     holds = match k {
@@ -402,6 +404,10 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     }
                 } else if k >= 14 && k < 16 && (x.bits == y.bits || (x.bits ^ y.bits) >> 48 != 0) {
                     holds = (x.bits == y.bits) == (k == 14)
+                } else if k < 12 {
+                    rt.frames[fi].pc = pc
+                    let v = binary(mut rt, 9, x, y)?
+                    holds = match k { 5 => v != Value.int(0), 6 => v == Value.int(0), 9 => rt.truthy(v), _ => !rt.truthy(v) }
                 } else {
                     let v = if k < 16 { quick_equal(rt, k, x, y) } else { EMPTY }
                     if v.is_empty() {
@@ -898,6 +904,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
             }
             RET | EXIT | RESUME => {
                 let v = rt.stack[dst]
+                if op == RET && b != 0 { v = Value { bits: (TAG_SPECIAL << 48) | (b - 1).to_u64() } }
                 if op == RET && frame.flags == 0 && frame.window == NIL &&
                     fi > entry && rt.handlers.len() == frame.handler {
                     rt.top = base
@@ -1489,7 +1496,7 @@ priv fn tail_return(code: [u32], at: u32, result: u32) -> bool {
     let pc = at
     for _ in 0..16 {
         let w = code[pc]
-        if w & 127 == RET { return (if w & 128 != 0 { code[pc+1] } else { w >> 8 & 255 }) == result }
+        if w & 127 == RET { return if w & 128 != 0 { code[pc+1] == result && code[pc+2] == 0 } else { w >> 8 & 255 == result && w >> 16 & 255 == 0 } }
         if w & 127 != JMP { break }
         let next = if w & 128 != 0 { code[pc+2] } else { w >> 16 & 255 }
         if next <= pc { break }

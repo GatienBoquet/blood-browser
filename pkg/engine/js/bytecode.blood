@@ -598,11 +598,30 @@ priv fn compile_body(mut b: Builder, u: Unit, index: u32) {
     } else { NIL }
     let scope = if index == 0 { 0 } else { f.scope }
     let module = index == 0 && u.tree.is_module
+    // Plain parameters come first, in registers one after the other: a call puts them there itself.
+    let given: Vec<u32> = []
+    if index != 0 && f.simple_params {
+        for param in u.tree.list(f.params) {
+            let n = u.tree.nodes[param]
+            let binding = if n.op is .Ident { u.tree.refs[n.b].binding } else { NIL }
+            if binding == NIL { break }
+            let known = b.locals.lookup(binding) ?? NIL
+            let r = if known == NIL { b.reg() } else { known }
+            if known == NIL && scope != 0 && !u.tree.bindings[binding].captured { b.locals.insert(binding, r) }
+            b.emit(ARG, r, given.len().to_u32(), 0)
+            given.push(r)
+        }
+    }
     if !module { enter_scope(mut b, u, scope) }
     if index != 0 {
         let i: u32 = 0
         for param in u.tree.list(f.params) {
             let n = u.tree.nodes[param]
+            if i.to_u64() < given.len() {
+                if !b.locals.contains(u.tree.refs[n.b].binding) { pattern(mut b, u, param, given[i], true) }
+                i += 1
+                continue
+            }
             if n.op is .Ident && b.locals.lookup(u.tree.refs[n.b].binding) is .Some(dst) {
                 b.emit(ARG, dst, i, 0)
                 i += 1
@@ -628,9 +647,9 @@ priv fn compile_body(mut b: Builder, u: Unit, index: u32) {
         expr(mut b, u, f.body, 0)
     } else {
         statements(mut b, u, if index == 0 { u.tree.body } else { f.body })
-        if index != 0 || module { b.load(0, UNDEFINED) }
+        if index != 0 || module { b.emit(RET, 0, constant_return(UNDEFINED), 0) }
     }
-    b.emit(RET, 0, 0, 0)
+    if f.expr_body || !(index != 0 || module) { b.emit(RET, 0, 0, 0) }
     if reject != NIL {
         b.patch(reject)
         b.emit(REJECT_ASYNC, 0, 0, 0)
@@ -651,6 +670,12 @@ priv fn clear(mut b: Builder, r: u32, how: u32) {
     b.emit(CLEAR, r, 1, how)
     b.cleared = b.code.len()
 }
+
+/// Operand b of a `RET` that returns undefined, null, false or true, and not register a.
+priv fn constant_return(v: Value) -> u32 { if v.bits >> 48 == TAG_SPECIAL && !v.is_empty() { v.ix() + 1 } else { 0 } }
+
+/// Statements of a script have a value, which `eval` returns. Those of functions don't.
+priv fn no_completion(mut b: Builder) { if b.script { b.load(0, UNDEFINED) } }
 
 priv fn enter_scope(mut b: Builder, u: Unit, scope: u32) {
     if scope == NIL { return }
@@ -674,6 +699,7 @@ priv fn enter_scope(mut b: Builder, u: Unit, scope: u32) {
         let binding = u.tree.bindings[ix]
         let kind = binding.kind
         if s.kind is .Eval && !u.tree.strict && (kind is .Var | .Function) { continue }
+        if kind is .Param && b.locals.contains(ix) { continue }
         let heap = scope == 0 || binding.captured
         // The new scope holds undefined, or nothing where it can't be read yet.
         if heap && fixed && match kind {
@@ -1437,7 +1463,7 @@ priv fn stmt(mut b: Builder, u: Unit, id: u32) {
             loop {
                 b.next = saved
                 let r = b.reg()
-                if b.script { b.load(0, UNDEFINED) }
+                no_completion(mut b)
                 let other: Vec<u32> = []
                 branch(mut b, u, at.a, r, false, mut other)
                 stmt(mut b, u, at.b)
@@ -1449,6 +1475,9 @@ priv fn stmt(mut b: Builder, u: Unit, id: u32) {
                 break
             }
             for end in ends { b.patch(end) }
+        }
+        .Return if !b.resumable && n.a != NIL && constant_return(constant_value(u, n.a)) != 0 => {
+            b.emit(RET, 0, constant_return(constant_value(u, n.a)), 0)
         }
         .Return | .Throw => {
             let r = if n.a == NIL || b.async_gen { NIL } else { local_read(b, u, u.tree.nodes[n.a]) }
@@ -1466,7 +1495,7 @@ priv fn stmt(mut b: Builder, u: Unit, id: u32) {
             let r = b.reg()
             expr(mut b, u, n.a, r)
             b.emit(DYNAMIC, 1, r, 0)
-            b.load(0, UNDEFINED)
+            no_completion(mut b)
             b.scopes += 1
             b.envs.push(NIL)
             stmt(mut b, u, n.b)
@@ -1535,7 +1564,7 @@ priv fn try_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
     }
     let outer = if n.c != NIL { b.tries += 1; b.jump(FINALLY, r) } else { NIL }
     let handler = if n.b != NIL { b.tries += 1; b.jump(TRY, r) } else { NIL }
-    b.load(0, UNDEFINED)
+    no_completion(mut b)
     stmt(mut b, u, n.a)
     if n.b != NIL {
         b.tries -= 1
@@ -1545,7 +1574,7 @@ priv fn try_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
         let c = u.tree.nodes[n.b]
         enter_scope(mut b, u, c.c)
         if c.a != NIL { pattern(mut b, u, c.a, r, true) }
-        b.load(0, UNDEFINED)
+        no_completion(mut b)
         stmt(mut b, u, c.b)
         leave_scope(mut b, u, c.c)
         b.patch(end)
@@ -1556,7 +1585,7 @@ priv fn try_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
         b.emit(MOV, r, 0, 0)
         b.load(r + 1, UNDEFINED)
         b.patch(outer)
-        b.load(0, UNDEFINED)
+        no_completion(mut b)
         stmt(mut b, u, n.c)
         b.emit(RESUME, r, 0, 0)
     }
@@ -1605,7 +1634,7 @@ priv fn finish_target(mut b: Builder) {
 priv fn switch_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
     let value = b.reg()
     expr(mut b, u, n.a, value)
-    b.load(0, UNDEFINED)
+    no_completion(mut b)
     enter_scope(mut b, u, n.c)
     hoist(mut b, u, n.c)
     push_target(mut b, NIL, false)
@@ -1730,7 +1759,7 @@ priv fn loop_stmt(mut b: Builder, u: Unit, n: js.ast.Node, label: u32) {
         body = n.a
         cond = n.b
     }
-    b.load(0, UNDEFINED)
+    no_completion(mut b)
     let start = b.here()
     let end = NIL
     let ends: Vec<u32> = []
@@ -1958,6 +1987,12 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
             // Only equality has an opposite: with NaN neither `<` nor `>=` holds.
             let relation = if when { op ^ 1 } else { op }
             let saved = b.next
+            let bits = u.tree.nodes[n.a]
+            let zero = constant_value(u, n.b)
+            if op <= 15 && bits.op is .Binary && bits.flags & 31 == 9 && zero.is_int() && zero.as_int() == 0 {
+                bits_test(mut b, u, bits, tmp, match relation { 12 => 10, 13 => 9, 14 => 6, _ => 5 }, mut to)
+                return
+            }
             let lhs = binary_left(mut b, u, n, tmp)
             // The wide branch has room for a null sentinel; no LOAD or
             // coercion is needed for either equality relation with null.
@@ -1967,11 +2002,22 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
             to.push(b.code.len().to_u32() - 2)
             return
         }
+        .Binary if op == 9 => { bits_test(mut b, u, n, tmp, if when { 10 } else { 9 }, mut to); return }
         _ => {}
     }
     let from = local_read(b, u, n)
     if from == NIL { expr(mut b, u, id, tmp); from = tmp }
     to.push(b.jump(if when { JT } else { JF }, from))
+}
+
+/// Jump unless `x & y`, the node `n`, is what `wanted` says: 9 truthy, 10 falsy, 5 `!== 0`, 6 `=== 0`.
+priv fn bits_test(mut b: Builder, u: Unit, n: js.ast.Node, tmp: u32, wanted: u32, mut to: Vec<u32>) {
+    let saved = b.next
+    let lhs = binary_left(mut b, u, n, tmp)
+    let rhs = binary_rhs(mut b, u, n.b)
+    b.emit_raw(JFCMP | (wanted << 24), lhs, NIL, rhs)
+    b.next = saved
+    to.push(b.code.len().to_u32() - 2)
 }
 
 /// Evaluate into the register of a variable, if that can be done without touching it before the end:
@@ -2252,7 +2298,7 @@ priv fn for_await(mut b: Builder, u: Unit, n: js.ast.Node, label: u32) {
     expr(mut b, u, head.b, value)
     let async = n.flags & js.ast.F_AWAIT != 0
     b.emit(if async { ASYNC_ITER } else { ITER }, it, value, 0)
-    b.load(0, UNDEFINED)
+    no_completion(mut b)
     let start = b.here()
     let end = if async {
         b.emit(ASYNC_NEXT, value, it, 0)

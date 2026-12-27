@@ -43,7 +43,10 @@ priv fn scalar_copy(mut b: Builder, prefix: u32) -> u32 {
             i += 3
         }
         let k = op
-        if op == JFCMP { k = Q_CMP + (ins >> 24) }
+        if op == JFCMP {
+            if ins >> 24 < 12 { return NIL }
+            k = Q_CMP + (ins >> 24)
+        }
         if !scalar_reg(a, b.high) { return NIL }
         if op == JFCMP || op == JMP {
             if y < b.origin + i || y >= b.origin + b.code.len().to_u32() { return NIL }
@@ -75,6 +78,7 @@ priv fn scalar_copy(mut b: Builder, prefix: u32) -> u32 {
             if op == BIN + 3 || op == BIN + 5 || op == BIN + 8 { return NIL }
             if !scalar_reg(y, b.high) || z > 255 || (z < 128 && !scalar_reg(z, b.high)) { return NIL }
         } else if op != RET { return NIL }
+        else if y != 0 { k = Q_STOP; y = 0 }
         words[size] = k | (a << 8) | (y << 16) | (z << 24)
         size += 1
     }
