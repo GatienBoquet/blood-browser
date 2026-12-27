@@ -5,6 +5,7 @@ on:
     branches: ['perf/slots-262']
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: perf-${{ github.ref }}
   cancel-in-progress: true
@@ -14,7 +15,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: { include: [{ side: before, commit: 7280eb2c73663beeef07a7e4980e6ee6678f921d }, { side: after, commit: 6fec4484397d9c36e6eb881e03fd6c4316b7bcae }] }
+      matrix: { include: [{ side: before, commit: 7280eb2c73663beeef07a7e4980e6ee6678f921d }, { side: before2, commit: 7280eb2c73663beeef07a7e4980e6ee6678f921d }] }
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0, ref: "${{ matrix.commit }}" }
@@ -33,12 +34,16 @@ jobs:
         with: { name: "${{ matrix.side }}", path: "out/262/combined.json\nout/jsprobe" }
   compare:
     needs: suite
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v7
         with: { path: sides }
+      # The other side finished in the run before.
+      - uses: actions/download-artifact@v7
+        with: { name: after, path: sides/after, run-id: 52102901245, github-token: "${{ github.token }}" }
       - run: |
           sudo apt-get update -qq; sudo apt-get install -y -qq python3-yaml > /dev/null
-          chmod +x sides/*/jsprobe; python3 perf262.py
+          [ -d sides/before ] || mv sides/before2 sides/before; chmod +x sides/*/jsprobe; python3 perf262.py
