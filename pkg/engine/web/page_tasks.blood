@@ -354,8 +354,9 @@ priv fn next_task(mut p: Page, until: u64) -> u64 {
         // next callback on the document's existing refresh grid.
         next_refresh = tick + p.host.o.frame_ns
         if !p.host.hurry { p.host.scheduler.ticks.insert(a.doc, tick) }
-        // The first tick is the moment the document began, and many scripts take a time stamp of 0 for none.
-        stamp = if p.host.hurry { a.at } else { std.num.max(a.at, if tick <= epoch { edge } else { tick }) }
+        // A document can begin within a tick, whose time stamp would be negative there. One that begins with it
+        // would get 0, which many scripts take for none.
+        stamp = if p.host.hurry { a.at } else { std.num.max(a.at, if tick <= performance_epoch(p.host) { edge } else { tick }) }
     }
     let kind = a.kind
     let a_doc = a.doc
