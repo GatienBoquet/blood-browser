@@ -1,0 +1,12 @@
+name: Perf
+on:
+  push:
+    branches: ['perf/**']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: nproc; free -m; lscpu | grep -E "Model name|avx2" | head -2; docker images | head -3
