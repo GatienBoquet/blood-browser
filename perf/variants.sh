@@ -8,11 +8,11 @@ build() { # NAME COMMIT PATCH...
   local dir=/tmp/v/$1 name=$1 commit=$2; shift 2
   git worktree add -q "$dir" "$commit" && (cd "$dir" && for p in "$@"; do git apply "$root/perf/variants/$p.patch" || exit 1; done && blood build jsbench.main -o "$root/out/$name" | tail -1)
 }
-build main "$MAIN"; build new "$CHANGE"
+build main "$MAIN"; build match "$MAIN" match; build scoped "$MAIN" match_scoped; build full "$MAIN" full
 S="perf/out/warm.js bench/js/dom.js"
-for i in 1 2 3 4 5 6 7; do for k in main new; do
+for i in 1 2 3 4 5 6 7; do for k in main match scoped full; do
   echo "$k $(out/$k 1 $S | awk -F'\t' '{printf "%.2f", $2/101e6}')"
 done; echo "jitless $(node --jitless bench/js/node.cjs $S 2> /dev/null | awk -F'\t' '{printf "%.2f", $2/101e6}')"; echo "node $(node bench/js/node.cjs $S | awk -F'\t' '{printf "%.2f", $2/101e6}')"; done | sort > perf/out/warm.txt
 echo "| React render, stub DOM | ms, 7 runs |"; echo "|---|---|"
-for k in main new jitless node; do echo "| $k | $(awk -v k=$k '$1==k{print $2}' perf/out/warm.txt | sort -n | tr '\n' ' ') |"; done
-cp out/new out/jsbench; for i in 1 2; do python3 bench/js/run.py --local --no-build -n 15 --baseline out/main; done
+for k in main match scoped full jitless node; do echo "| $k | $(awk -v k=$k '$1==k{print $2}' perf/out/warm.txt | sort -n | tr '\n' ' ') |"; done
+for k in match scoped full; do echo "== $k"; cp out/$k out/jsbench; python3 bench/js/run.py --local --no-build -n 15 --baseline out/main; done

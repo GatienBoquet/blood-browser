@@ -21,6 +21,7 @@ jobs:
           ./install.sh toolchain; bash perf/setup.sh
           PATH="$HOME/.blood/bin:$PATH" BLOOD_QUERY_V2_COLD=1 bash perf/variants.sh
   build:
+    if: contains(github.event.head_commit.message, '[all]')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy: { matrix: { which: [main, new] } }
@@ -64,6 +65,7 @@ jobs:
       - if: always()
         run: node tests/cdp/run.mjs --browser bin/blood-browser --jobs 3 2>&1 | tail -40
   test:
+    if: contains(github.event.head_commit.message, '[all]')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -73,6 +75,7 @@ jobs:
       # With four threads the compiler of these tests needs over 20 GB.
       - run: PATH="$HOME/.blood/bin:$PATH" BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 BLOOD_THREADS=2 BLOOD_JOBS=2 blood test pkg/engine --slowest 10
   suite:
+    if: contains(github.event.head_commit.message, '[all]')
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
