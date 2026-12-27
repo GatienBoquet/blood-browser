@@ -72,7 +72,7 @@ pub struct Site {
     /// INVOKE's scratch window and optional argument are fixed per site.
     pub scratch: u8 = 0
     pub parameter: u8 = 0
-    /// INVOKE can use the four slots for a mixture of own offsets and
+    /// Reads can use the four slots for a mixture of own offsets and
     /// watched prototype addresses. One bit per prototype address.
     pub watched: u8 = 0
     pub inherited: u32 = 0
@@ -134,18 +134,20 @@ priv fn ordinary_names(mut rt: Runtime, class: u8, key: Key) -> bool {
     class != CLASS_STATE && !is_exotic(class)
 }
 
-priv fn fill_site(mut rt: Runtime, site: u32, o: Value) {
+/// `read` keeps what the site knew of another prototype chain: only reads can use that again.
+priv fn fill_site(mut rt: Runtime, site: u32, o: Value, read: bool) {
     let key = rt.sites[site].key
     if key.is_index() { return }
     if !o.is_object() {
-        if o.is_string() && key != js.sym.LENGTH { cache_string_method(mut rt, site, key) }
+        if o.is_string() && key != js.sym.LENGTH { cache_string_method(mut rt, site, key, read) }
         return
     }
     if !ordinary_names(mut rt, rt.kind_of(o.ix()), key) { return }
     let shape = rt.shape_of(o.ix())
     let pos = rt.find_prop(shape, key)
     if pos == NIL {
-        if key != js.sym.LENGTH && key != js.sym.NAME && key != js.sym.PROTOTYPE { cache_inherited(mut rt, site, shape, key) }
+        let typed = key == js.sym.LENGTH && rt.kind_of(o.ix()) == CLASS_TYPED_ARRAY
+        if typed || (key != js.sym.LENGTH && key != js.sym.NAME && key != js.sym.PROTOTYPE) { cache_inherited(mut rt, site, shape, key, read) }
         return
     }
     let prop = rt.prop_at(shape, pos)
@@ -154,7 +156,7 @@ priv fn fill_site(mut rt: Runtime, site: u32, o: Value) {
         else { OVERFLOW_OFFSET | (prop.slot - s.inline_slots.to_u32() + 1) }
     if prop.flags & ACCESSOR != 0 {
         if key == js.sym.CALLER || key == js.sym.ARGUMENTS { return }
-        if rt.sites[site].scratch != 0 { remember_method(mut rt.sites[site], rt.epoch) }
+        remember_method(mut rt.sites[site], rt.epoch, read)
         rt.sites[site].inherited = shape
         rt.sites[site].holder = offset
         rt.sites[site].slot = OWN_ACCESS
@@ -182,10 +184,12 @@ priv const FINALLY: u32 = 79
 priv const RESUME: u32 = 80
 priv const EXIT: u32 = 81
 
-// Keep the displaced monomorphic hit for calls through several classes.
+// Keep the displaced monomorphic hit for reads through several classes: methods, and
+// names that objects of some shapes lack (`config.key` of a React element).
 // Epoch invalidation must discard ALL old addresses before the primary
-// hit updates the shared stamp. Own offsets don't depend on prototypes.
-priv fn remember_method(mut site: Site, epoch: u32) {
+// hit updates the shared stamp, also for a write: `o.x++` reads and writes at one site.
+// Own offsets don't depend on prototypes.
+priv fn remember_method(mut site: Site, epoch: u32, read: bool) {
     if site.epoch != epoch {
         for i in 0u32..4 {
             if site.watched & (1u8 << i.to_u8()) != 0 { site.shapes[i] = 0 }
@@ -193,7 +197,7 @@ priv fn remember_method(mut site: Site, epoch: u32) {
         site.watched = 0
         return
     }
-    if site.slot != DATA_SLOT || site.holder == 0 { return }
+    if !read || site.slot != DATA_SLOT || site.holder == 0 { return }
     let i = site.next
     site.shapes[i] = site.inherited
     site.slots[i] = site.holder
@@ -207,7 +211,7 @@ priv fn remember_method(mut site: Site, epoch: u32) {
 priv const OF_STRING: u32 = 0xFFFF_FFFE
 
 /// Remember where a method of strings is, relying on the epoch as for other prototypes.
-priv fn cache_string_method(mut rt: Runtime, site: u32, key: Key) {
+priv fn cache_string_method(mut rt: Runtime, site: u32, key: Key, read: bool) {
     let at = rt.proto(P_STRING).ix()
     for _ in 0..2 {
         if at == 0 || rt.heap[at] & HF_LAZY != 0 { return }
@@ -219,7 +223,7 @@ priv fn cache_string_method(mut rt: Runtime, site: u32, key: Key) {
         if pos != NIL {
             let p = rt.prop_at(s, pos)
             if p.flags & ACCESSOR != 0 { return }
-            if rt.sites[site].scratch != 0 { remember_method(mut rt.sites[site], rt.epoch) }
+            remember_method(mut rt.sites[site], rt.epoch, read)
             rt.sites[site].inherited = OF_STRING
             rt.sites[site].holder = rt.slot_at(at, s, p.slot)
             rt.sites[site].slot = DATA_SLOT
@@ -233,7 +237,7 @@ priv fn cache_string_method(mut rt: Runtime, site: u32, key: Key) {
 /// Prototype identity is in the shape. Watch every object above the
 /// receiver through the holder for deletes, additions and reconfiguration.
 /// Cache the location, never the method value.
-priv fn cache_inherited(mut rt: Runtime, site: u32, shape: u32, key: Key) {
+priv fn cache_inherited(mut rt: Runtime, site: u32, shape: u32, key: Key, read: bool) {
     let at = rt.shapes[shape].proto
     // The result depends on the receiver and its active frame.
     if key == js.sym.CALLER || key == js.sym.ARGUMENTS { return }
@@ -241,7 +245,7 @@ priv fn cache_inherited(mut rt: Runtime, site: u32, shape: u32, key: Key) {
         if at == 0 {
             // No object of the chain has it. Reads find the cell that is always undefined.
             if rt.shapes[shape].flags & SF_DICT != 0 { rt.shapes[shape].flags |= SF_CACHED_MISS }
-            if rt.sites[site].scratch != 0 { remember_method(mut rt.sites[site], rt.epoch) }
+            remember_method(mut rt.sites[site], rt.epoch, read)
             rt.sites[site].inherited = shape
             rt.sites[site].holder = rt.absent
             rt.sites[site].slot = DATA_SLOT
@@ -250,13 +254,15 @@ priv fn cache_inherited(mut rt: Runtime, site: u32, shape: u32, key: Key) {
         }
         let class = rt.kind_of(at)
         if class == CLASS_STATE || (class != CLASS_ARRAY && is_exotic(class)) { return }
+        // Arrays and functions have a length that their shape doesn't show.
+        if key == js.sym.LENGTH && class != CLASS_OBJECT { return }
         let s = rt.shape_of(at)
         let pos = rt.find_prop(s, key)
         rt.heap[at] |= HF_WATCHED
         if pos != NIL {
             let p = rt.prop_at(s, pos)
             if rt.shapes[shape].flags & SF_DICT != 0 { rt.shapes[shape].flags |= SF_CACHED_MISS }
-            if rt.sites[site].scratch != 0 { remember_method(mut rt.sites[site], rt.epoch) }
+            remember_method(mut rt.sites[site], rt.epoch, read)
             rt.sites[site].inherited = shape
             let address = rt.slot_at(at, s, p.slot)
             rt.sites[site].holder = address
@@ -279,6 +285,8 @@ struct Builder {
     shared_values: u32 = 0
     templates: Vec<(u32, u32)> = []
     records: Vec<(u32, u32)> = []
+    /// Where the tables of `SWITCH` instructions begin, and how many cases they hold.
+    switches: Vec<(u32, u32)> = []
     /// `ENV` instructions whose shape is still missing, with their scopes.
     env_shapes: Vec<(u32, u32)> = []
     /// The scopes that exist as cells here, and the one the function is written in.
@@ -378,6 +386,9 @@ priv const CLASS_MEMBER: u32 = 129
 priv const CLASS_INIT: u32 = 130
 priv const SUPER_CALL: u32 = 131
 priv const BIG: u32 = 132
+/// Jump to the case that is strictly equal to register a, or to b if there is none. A table of c + 1 pairs
+/// follows: number of the constant and address. For values that equality has to look into, go on behind it.
+priv const SWITCH: u32 = 133
 priv const SUPER_GET: u32 = 86
 priv const SUPER_SET: u32 = 87
 priv const PRIVATE_KEY: u32 = 88
@@ -432,11 +443,13 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
     for record in b.records {
         b.code[record.0] = literal_shape(mut rt, info.unit, record.1)
     }
+    for table in b.switches { hash_cases(mut b.code, b.values, b.const_base, table.0, table.1) }
     for env in b.env_shapes {
         b.code[env.0] = scope_shape(mut rt, info.unit, env.1)
     }
     let ast = rt.units[info.unit].tree.funcs[info.index]
     keep_facts(mut rt, number, ast)
+    if info.ctor { rt.funcs[number].slots = names_set(b.code, b.sites) }
     if move again is .Some(undo) {
         // The next page that runs this script most likely calls the same functions.
         if rt.units[info.unit].reusable {
@@ -462,6 +475,7 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
             }
         }
     }
+    rt.funcs[number].short = rt.funcs[number].leaf != 0 || rt.funcs[number].expression.op != 0 || rt.funcs[number].scalar != 0
     rt.funcs[number].first_site = b.site_base
     rt.funcs[number].start = b.origin
     rt.funcs[number].end = b.here()
@@ -474,6 +488,64 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
     if shared != NIL { return }
     let freed = retire_syntax(mut rt.units[info.unit])
     release_syntax(mut rt, freed)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn case_hash(bits: u64) -> u32 { ((bits ^ (bits >> 32)).to_u32() * 0x9E37_79B1) >> 15 }
+
+/// Pairs for the table of a `SWITCH` with `n` cases: at most half of them are in use.
+priv fn case_slots(n: u32) -> u32 {
+    let size: u32 = 8
+    while size < n * 2 { size *= 2 }
+    size
+}
+
+/// The cases stand at the front in the order of the source. Move each to where its value will be looked for;
+/// of equal ones the first counts.
+priv fn hash_cases(mut code: Vec<u32>, values: [Value], first: u32, at: u32, n: u32) {
+    let size = case_slots(n)
+    let cases: Vec<(u32, u32)> = []
+    for i in 0u32..n { cases.push((code[at + i * 2], code[at + i * 2 + 1])) }
+    for i in 0u32..size * 2 { code[at + i] = NIL }
+    for x in cases {
+        let bits = values[x.0 - first].bits
+        let i = case_hash(bits) & (size - 1)
+        while code[at + i * 2] != NIL && values[code[at + i * 2] - first].bits != bits { i = (i + 1) & (size - 1) }
+        if code[at + i * 2] != NIL { continue }
+        code[at + i * 2] = x.0
+        code[at + i * 2 + 1] = x.1
+    }
+}
+
+/// How many names a function sets on its `this`, at most 120. An instance gets that many slots in its cell,
+/// and never moves its properties to a list, then to a longer one, while the constructor fills it.
+priv fn names_set(code: [u32], sites: [Site]) -> u8 {
+    let keys: [u64; 120] = [0; 120]
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < code.len() {
+        let ins = code[i]
+        let object = (ins >> 16) & 255
+        let site = ins >> 24
+        let wide = ins & 128 != 0
+        if wide {
+            if i + 3 >= code.len() { break }
+            object = code[i + 2]
+            site = code[i + 3]
+        }
+        i += if wide { 4 } else { 1 }
+        if ins == (RARE | 128 | (SWITCH << 8)) { i += (site.to_u64() + 1) * 2; continue }
+        if ins & 127 != PUT || object != 2 { continue }
+        let key = sites[site].key.bits
+        let known = false
+        for j in 0..n { if keys[j] == key { known = true; break } }
+        if known { continue }
+        keys[n] = key
+        n += 1
+        if n == 120 { break }
+    }
+    n.to_u8()
 }
 
 /// What is asked about a function's syntax once it runs.
@@ -728,6 +800,12 @@ priv fn place(mut b: Builder, u: Unit, id: u32) -> Place {
         b.emit(SUPER_BASE, home, 0, 0)
         return Place { op: SUPER_GET, base, key }
     }
+    // Nothing assigns to `this`, so its register needs no snapshot.
+    let this = if obj.op is .This && n.op is .Member && n.flags & js.ast.F_OPTIONAL == 0 { local_read(b, u, obj) } else { NIL }
+    if this != NIL {
+        let key = b.site(Value { bits: u.keys[n.b].bits })
+        return Place { op: GET, base: this, key }
+    }
     expr(mut b, u, n.a, base)
     if n.flags & js.ast.F_OPTIONAL != 0 {
         let j = b.jump(JNULL, base)
@@ -883,7 +961,7 @@ priv fn expr(mut b: Builder, u: Unit, id: u32, dst: u32) {
             // `a + b + c + …` leans to the left, and pages glue thousands of pieces together: from the innermost
             // outwards, without going deeper for each.
             let outer = left_spine(u, id, false)
-            let first = if outer.is_empty() { n } else { u.tree.nodes[u.tree.nodes[outer[outer.len() - 1]].a] }
+            let first = constant_right(u, if outer.is_empty() { n } else { u.tree.nodes[u.tree.nodes[outer[outer.len() - 1]].a] })
             let lhs = binary_left(mut b, u, first, dst)
             let rhs = binary_rhs(mut b, u, first.b)
             b.emit_raw(BIN + (first.flags.to_u32() & 31), dst, lhs, rhs)
@@ -1144,9 +1222,19 @@ priv fn call_expr(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) {
         array_items(mut b, u, n.b, list)
         b.emit(if n.op is .New { NEW_LIST } else if n.flags & js.ast.F_EVAL != 0 { DIRECT_LIST } else { CALL_LIST }, dst, f, list)
     } else {
+        let before = NIL
         for x in u.tree.list(n.b) {
             let arg = b.reg()
+            // One instruction for two variables next to each other.
+            let from = local_read(b, u, u.tree.nodes[x])
+            if from != NIL && before != NIL && from != 0 && (from | arg) < 256 {
+                let at = b.code.len() - 1
+                b.code[at] |= from << 24
+                before = NIL
+                continue
+            }
             expr(mut b, u, x, arg)
+            before = if from != NIL && (from | arg) < 256 { from } else { NIL }
         }
         b.emit(if n.op is .New { NEW } else if n.flags & js.ast.F_EVAL != 0 { DIRECT } else if bare { BARE_CALL } else { CALL }, dst, f, u.tree.list(n.b).len().to_u32())
     }
@@ -1531,18 +1619,59 @@ priv fn switch_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
     hoist(mut b, u, n.c)
     push_target(mut b, NIL, false)
     let jumps: Vec<u32> = []
-    let tmp = b.reg()
-    for arm in u.tree.list(n.b) {
-        let item = u.tree.nodes[arm]
+    let entries: Vec<u32> = []
+    let arms = u.tree.list(n.b)
+    // Constants next to each other are looked up at once, up to `ends`. The comparisons one by one stay behind
+    // the table, for numbers that aren't integers and strings that were just put together.
+    let ends: u64 = 0
+    let miss = NIL
+    for at in 0..arms.len() {
+        let item = u.tree.nodes[arms[at]]
+        if at == ends && miss != NIL { b.patch(miss); miss = NIL }
+        if at >= ends {
+            ends = at
+            let count: u32 = 0
+            while ends < arms.len() && (u.tree.nodes[arms[ends]].a == NIL || !constant_value(u, u.tree.nodes[arms[ends]].a).is_empty()) {
+                if u.tree.nodes[arms[ends]].a != NIL { count += 1 }
+                ends += 1
+            }
+            if count >= 4 {
+                let size = case_slots(count)
+                b.emit(SWITCH, value, NIL, size - 1)
+                miss = b.code.len().to_u32() - 2
+                let table = b.code.len().to_u32()
+                b.switches.push((table, count))
+                for _ in 0u32..size * 2 { b.code.push(NIL) }
+                let k = table
+                for i in at..ends {
+                    let probe = u.tree.nodes[arms[i]].a
+                    if probe == NIL { entries.push(NIL); continue }
+                    let known = constant_value(u, probe)
+                    // `case -0` is also the case of 0.
+                    b.code[k] = b.constant(if known.is_double() && known.as_num() == 0.0 { Value.int(0) } else { known })
+                    entries.push(k + 1)
+                    k += 2
+                }
+            } else {
+                // Too few: compare them, and look again behind them.
+                if ends == at { ends += 1 }
+                for _ in at..ends { entries.push(NIL) }
+            }
+        }
         if item.a == NIL { jumps.push(NIL); continue }
-        expr(mut b, u, item.a, tmp)
-        b.emit(BIN + 14, tmp, value, tmp)
-        jumps.push(b.jump(JT, tmp))
+        let saved = b.next
+        let probe = binary_rhs(mut b, u, item.a)
+        // The branch is taken when `!==` is false.
+        b.emit_raw(JFCMP | (15 << 24), value, NIL, probe)
+        b.next = saved
+        jumps.push(b.code.len().to_u32() - 2)
     }
+    if miss != NIL { b.patch(miss) }
     let other = b.jump(JMP, 0)
     let i: u64 = 0
     for arm in u.tree.list(n.b) {
         if jumps[i] == NIL { b.patch(other); other = NIL } else { b.patch(jumps[i]) }
+        if entries[i] != NIL { b.patch(entries[i]) }
         statements(mut b, u, u.tree.nodes[arm].b)
         i += 1
     }
@@ -1780,6 +1909,18 @@ priv fn binary_rhs(mut b: Builder, u: Unit, id: u32) -> u32 {
     rhs_reg(r)
 }
 
+/// A comparison with its constant on the right, where an instruction can hold it: `null === x` is `x === null`.
+/// Nothing can observe when a constant is evaluated.
+priv fn constant_right(u: Unit, n: js.ast.Node) -> js.ast.Node {
+    let op = n.flags.to_u32() & 31
+    if op < 12 || op > 19 || constant_value(u, n.a).is_empty() || !constant_value(u, n.b).is_empty() { return n }
+    let turned = n
+    turned.a = n.b
+    turned.b = n.a
+    if op >= 16 { turned.flags = n.flags ^ 2 }
+    turned
+}
+
 priv fn binary_left(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) -> u32 {
     if simple_rhs(u, n.b) {
         let r = local_read(b, u, u.tree.nodes[n.a])
@@ -1821,6 +1962,8 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
             return
         }
         .Binary if op >= 12 && op < (if when { 16 } else { 20 }) => {
+            n = constant_right(u, n)
+            op = n.flags.to_u32() & 31
             // Only equality has an opposite: with NaN neither `<` nor `>=` holds.
             let relation = if when { op ^ 1 } else { op }
             let saved = b.next
@@ -1849,12 +1992,37 @@ priv fn into_local(mut b: Builder, u: Unit, id: u32, local: u32) -> bool {
         .Num | .Str | .True | .False | .Null | .Ident | .Function | .Arrow | .Regex | .Call | .New => expr(mut b, u, id, local)
         .Member | .Index if n.flags & js.ast.F_OPTIONAL == 0 && !(u.tree.nodes[n.a].op is .Super) => expr(mut b, u, id, local)
         .Binary => {
+            n = constant_right(u, n)
             let left = b.reg()
             let lhs = binary_left(mut b, u, n, left)
             let rhs = binary_rhs(mut b, u, n.b)
             b.emit_raw(BIN + (n.flags.to_u32() & 31), local, lhs, rhs)
         }
         .Object => { return record_literal(mut b, u, n.a, local) }
+        .Paren => { return into_local(mut b, u, n.a, local) }
+        .Unary => {
+            let known = constant_value(u, id)
+            if !known.is_empty() { b.load(local, known); return true }
+            // `!` and `typeof` can't throw, so the operand may wait in the variable itself.
+            let flag = n.flags.to_u32() & 7
+            if flag != 2 && !(flag == 4 && !(u.tree.nodes[n.a].op is .Ident)) { return false }
+            let from = local_read(b, u, u.tree.nodes[n.a])
+            if from == NIL {
+                if !into_local(mut b, u, n.a, local) { return false }
+                from = local
+            }
+            b.emit(UN, local, from, flag)
+        }
+        .Cond => {
+            let tmp = b.reg()
+            let other: Vec<u32> = []
+            branch(mut b, u, n.a, tmp, false, mut other)
+            if !into_local(mut b, u, n.b, local) { expr(mut b, u, n.b, tmp); b.emit(MOV, local, tmp, 0) }
+            let end = b.jump(JMP, 0)
+            for j in other { b.patch(j) }
+            if !into_local(mut b, u, n.c, local) { expr(mut b, u, n.c, tmp); b.emit(MOV, local, tmp, 0) }
+            b.patch(end)
+        }
         _ => { return false }
     }
     true

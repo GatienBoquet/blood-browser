@@ -7,13 +7,16 @@ namespace js
 ///
 /// A script can time its own loading, and so tell whether these bytes were parsed here before. The service
 /// keeps trees for one session only. In an automation process, where the pages of several contexts follow
-/// each other, a tree goes only to where it came from: see `ScriptPlace`.
+/// each other, a tree goes only to where it came from: see `ScriptPlace`. Those of a page's own scripts end with
+/// the last page of its context here, those of what the client evaluated with the client.
 pub struct ScriptCache {
     pub enabled: bool = false
     /// For automation: tell places apart.
     priv by_place: bool = false
     /// Whose pages the trees come from: a client that isn't to know of the others. Another one starts empty.
     priv client: str = ""
+    /// The browser context of the page scripts in here.
+    priv context: str = ""
     priv trees: Vec<js.ast.Program> = []
     priv places: Vec<ScriptPlace> = []
     priv bytes: u64 = 0
@@ -34,10 +37,21 @@ pub enum ScriptFrom { Inline, External, Client }
 
 pub fn ScriptCache.new() -> ScriptCache { ScriptCache {} }
 
-/// For the pages of one automation client after the other.
-pub fn ScriptCache.for_client(mut c: ScriptCache, client: str) {
-    if c.by_place && c.client == client { return }
-    c = ScriptCache { enabled: true, by_place: true, client: base.own(client) }
+/// For the next page of an automation process, in a browser context of this client.
+pub fn ScriptCache.for_page(mut c: ScriptCache, client: str, context: str) {
+    if !c.by_place || c.client != client {
+        c = ScriptCache { enabled: true, by_place: true, client: base.own(client), context: base.own(context) }
+        return
+    }
+    if c.context == context { return }
+    c.context = base.own(context)
+    // What pages loaded stays in their context, or a site could tell that it was open in another one.
+    let i = c.trees.len()
+    while i > 0 {
+        i -= 1
+        if c.places[i].key.is_empty() { continue }
+        let _ = take_tree(mut c, i) catch { NotFound {} => return }
+    }
 }
 
 pub fn ScriptCache.size(c: ScriptCache) -> u64 { c.bytes }

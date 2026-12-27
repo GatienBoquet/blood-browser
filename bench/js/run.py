@@ -23,7 +23,7 @@ def fetch(download):
         name, url, sha = line.split()
         path = fixture(name)
         if download and not path.exists():
-            data = subprocess.check_output(['curl','-fsSL','--max-time','30',url], timeout=35)
+            data = subprocess.check_output(['curl','-fsSL','--retry','3','--max-time','30',url], timeout=150)
             if hashlib.sha256(data).hexdigest() != sha:
                 sys.exit('bad download: ' + name)
             path.write_bytes(data)

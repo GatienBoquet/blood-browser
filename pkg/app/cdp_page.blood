@@ -273,7 +273,7 @@ priv fn settle_until(mut c: Cdp, mut p: web.Page, leave: bool) {
 }
 
 priv fn page_options_of(c: CdpPageConfig) -> web.PageOptions {
-    web.PageOptions { native_depth: NATIVE_DEPTH, standalone:c.standalone, width: c.width.to_f32(), height: c.height.to_f32(), scripts: true, visuals: true, styles: true }
+    web.PageOptions { native_depth: NATIVE_DEPTH, standalone:c.standalone, width: c.width.to_f32(), height: c.height.to_f32(), scripts: true, visuals: true, styles: true, frame_ns: (1_000_000_000 + c.frame_rate.to_u64() / 2) / c.frame_rate.to_u64() }
 }
 
 /// Run a page for the front process at descriptor 0 until it goes away.
@@ -330,7 +330,8 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
     let page = web.Page.open(move io, page_options_of(config))
     page.prepare_navigation(window)
     page.lend_sheet(mut window)
-    page.lend_scripts(mut window, j_str(open, "client"))
+    page.lend_fonts(mut window)
+    page.lend_scripts(mut window, j_str(open, "client"), j_str(open, "context"))
     page.host.tools.connect(out.share(), .Some(web.Relay.new(sinks.sink(), move events)))
     page.sync_hook = .Some(web.SyncHook { run: sync_network })
     page.host.platform.pause_workers = true
@@ -462,7 +463,7 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
         if page.runtimes[i].terminated || page.runtimes[i].out_of_memory { ticket = 0 }
     }
     let by_thread = relayed(page)
-    if ticket != 0 { page.return_sheet(mut window); page.return_scripts(mut window) }
+    if ticket != 0 { page.return_sheet(mut window); page.return_fonts(mut window); page.return_scripts(mut window) }
     page.close()
     (ticket, by_thread)
 }

@@ -119,6 +119,25 @@ pub fn WindowOrWorkerGlobalScope_performance(mut rt: js.Runtime) -> js.Value { w
 priv fn performance_epoch(h: Host) -> u64 {
     if h.platform.realm.epoch != 0 { h.platform.realm.epoch } else { h.scheduler.epoch }
 }
+/// Convert the scheduler timeline used internally to the current document's
+/// performance timeline. Both are monotonic nanosecond clocks, so the fixed
+/// epoch offset preserves exact round trips without sampling time again.
+pub fn document_clock(h: Host, scheduler_ms: f64) -> f64 {
+    let (scheduler, document) = (h.scheduler.epoch, performance_epoch(h))
+    if document >= scheduler { clock_shift(scheduler_ms, -(document - scheduler).to_f64()) } else { clock_shift(scheduler_ms, (scheduler - document).to_f64()) }
+}
+pub fn scheduler_clock(h: Host, document_ms: f64) -> f64 {
+    let (scheduler, document) = (h.scheduler.epoch, performance_epoch(h))
+    if document >= scheduler { clock_shift(document_ms, (document - scheduler).to_f64()) } else { clock_shift(document_ms, -(scheduler - document).to_f64()) }
+}
+/// Add in nanoseconds, which clocks count in whole: a sum of milliseconds is off in the last digits, and an animation
+/// started at its timeline's current time was then a moment before its start. A script's fraction of one stays.
+priv fn clock_shift(ms: f64, ns: f64) -> f64 {
+    if ns == 0.0 { return ms }
+    let sum = ms * 1000000.0 + ns
+    let whole = sum.round()
+    (if (sum - whole).abs() < 0.01 { whole } else { sum }) / 1000000.0
+}
 pub fn Performance_now(rt: js.Runtime) -> f64 { ((now() - performance_epoch(rt.host)) / 100_000).to_f64() / 10.0 }
 pub fn Performance_time_origin(rt: js.Runtime) -> f64 {
     rt.host.io.epoch_ms + (performance_epoch(rt.host).to_f64() - rt.host.io.epoch_ns.to_f64()) / 1000000.0

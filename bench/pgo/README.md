@@ -2,6 +2,7 @@
 
     bench/pgo/build.sh OUT              # two builds, one after the other; writes OUT and OUT.profdata
     bench/pgo/build.sh OUT PROFILE      # only the second build, with an earlier profile
+    STEP=instrument bench/pgo/build.sh OUT; STEP=train bench/pgo/build.sh OUT      # the first build and the training, apart
 
 ThinLTO lets small functions of one package be inlined in another. Blood
 0.0.21 emits real calls for them otherwise, even with `@inline(always)`:
@@ -10,8 +11,17 @@ ThinLTO lets small functions of one package be inlined in another. Blood
 paths are hot. `train.mjs` collects it on public material only: 500 pages of
 the generated corpus, React, Vue, jQuery and lodash mounted under a generated
 stylesheet of 3,000 rules with forced reads, `tests/bench/rows.html`, and the
-JavaScript kernels. It fails when one of its own pages reports an error. No
-recordings take part.
+JavaScript kernels. `automation.mjs` adds what test suites do: Playwright and
+Puppeteer over CDP, a new context for each test, server-rendered and
+client-rendered React with forms, lists, dialogs and navigation. Both fail when
+one of their own pages reports an error. No recordings take part.
+
+Page processes are killed when their page closes, and a killed process writes no
+profile. `graceful.c`, preloaded only while training, leaves the kill out: they
+then see the closed socket and exit.
+
+The Programs workflow builds the Linux x86-64 release this way, with a profile
+made from the same source.
 
 An old profile stays useful: functions are matched by name, and those that
 changed since are compiled without it (Blood prints how many). Make a new one

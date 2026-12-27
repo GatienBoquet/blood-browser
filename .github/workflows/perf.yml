@@ -7,9 +7,6 @@ on:
     branches: ['perf/**']
 permissions:
   contents: read
-  actions: read
-env:
-  GH_TOKEN: ${{ github.token }}
 concurrency:
   group: perf-${{ github.ref }}
   cancel-in-progress: true
@@ -37,17 +34,26 @@ jobs:
           echo "BLOOD_SYSROOT=$(packaging/glibc/sysroot.sh x64 "$RUNNER_TEMP/sysroot")" >> "$GITHUB_ENV"
           echo "BLOOD_CC=$PWD/packaging/glibc/clang" >> "$GITHUB_ENV"
       # Without the compiler's store, which nobody reads again here: 8 minutes instead of more than 24.
-      - run: export BLOOD_QUERY_V2_COLD=1 BLOOD_KEEP_SYMS=1; time ./install.sh build --prefix "$PWD/perf/new"
+      # As the release is built: ThinLTO, and a profile made from this very source (bench/pgo).
+      - run: |
+          export PATH="$HOME/.blood/bin:$PATH" RUNNER_TEMP=$PWD/perf SYSTEM=linux-x64
+          sudo apt-get install -y -qq llvm > /dev/null
+          (while sleep 30; do free -m | awk 'NR > 1 { printf "%s %s MB used; ", $1, $3 }'; echo; done) &
+          sed -n '/- name: Build$/,/- name: Ad-hoc/p' .github/workflows/programs.yml | sed -n '/run: |/,$p' | sed '1d;$d' > /tmp/step.sh; cat /tmp/step.sh
+          bash -eo pipefail /tmp/step.sh
+          mv perf/stage perf/new
       - uses: actions/upload-artifact@v7
         with: { name: blood-browser, path: perf/new/bin/blood-browser }
       - run: bash perf/setup.sh
       - run: node tests/smoke/smoke.mjs perf/new/bin/blood-browser --js
         continue-on-error: true
-      - run: NODE_ENV=production node perf/bench.mjs chromium stock new
+      - run: (cd tests/cdp && npm ci --silent) && node tests/cdp/run.mjs --browser "$PWD/perf/new/bin/blood-browser" --jobs 3 --timeout 20000 2>&1 | tail -30
+        continue-on-error: true
+      # Failed about every second time with the idle frame, until clocks were converted without rounding.
+      - run: for i in $(seq 40); do node tests/cdp/run.mjs --browser "$PWD/perf/new/bin/blood-browser" --lib protocol --filter "navigation timing is present" --timeout 20000 2>&1 | grep -E '^FAIL|^protocol:' | cut -c1-200; done | sort | uniq -c
+        continue-on-error: true
+      - run: NODE_ENV=production ROUNDS=7 node perf/bench.mjs chromium stock new
       - run: bash perf/after.sh
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with: { name: after, path: perf/out/, if-no-files-found: ignore }
   packages:
     if: contains(github.event.head_commit.message, '[test]')
     runs-on: ubuntu-24.04
@@ -78,4 +84,8 @@ jobs:
       - env: { BLOOD_TEST_COHORT: 1, BLOOD_TEST_VM: 1 }
         run: |
           export PATH="$HOME/.blood/bin:$PATH"
-          time blood test "pkg/${{ matrix.package }}" --slowest 10
+          # Every minute what the machine is busy with, and an end while it can still say so.
+          (while sleep 60; do free -m | awk 'NR > 1 { printf "%s %s MB used, %s free; ", $1, $3, $4 }'; echo; ps -eo rss,etimes,pcpu,args --sort=-rss | sed -n 2,4p | cut -c1-160; done) &
+          time timeout 1800 blood test "pkg/${{ matrix.package }}" --slowest 10
+          # A partial restyle against a whole one: the ordinary run takes 8 cases, a hole that review found needed 137.
+          if [ "${{ matrix.package }}" = css ]; then timeout 900 blood test pkg/css -k "a partial restyle gives" --seeds 3000; fi
