@@ -113,6 +113,21 @@ const phases = {
     await c.send('Runtime.evaluate', { expression: 'setInterval(()=>{},0);0' }, sid);
     await loop("evaluate '1', own timers running", 'Runtime.evaluate', { expression: '1' }, sid, 300);
   },
+  // Playwright sends its 330 kB of page script to each new document. Carried here, not run.
+  async large(kind, c) {
+    const { sid } = await page(c);
+    const bundle = readFileSync(join(here, 'node_modules/playwright-core/lib/coreBundle.js'), 'utf8');
+    let real = ''; for (const m of bundle.matchAll(/source\d*\s*=\s*(['"])/g)) { let i = m.index + m[0].length; const a = i; while (bundle[i] !== m[1]) i += bundle[i] === '\\' ? 2 : 1; if (i - a > real.length) real = bundle.slice(a, i); }
+    real = Function(`return '${real}'`)();
+    if (real.length < 200_000) throw new Error('no page script found');
+    const run = async (name, method, params, s, n = 60) => { const l = []; for (let i = 0; i < n; i++) { await sleep(3); const t = now(); await c.send(method, params, s); if (i >= 10) l.push(now() - t); } console.log(`${kind} | ${name} | ${show(l)}`); };
+    await run("evaluate '1'", 'Runtime.evaluate', { expression: '1' }, sid);
+    await run(`${real.length} bytes, front process only`, 'Browser.getVersion', { junk: real });
+    await run(`${real.length} bytes, to the page, not parsed`, 'Runtime.discardConsoleEntries', { junk: real }, sid);
+    await run('the same without escapes', 'Runtime.discardConsoleEntries', { junk: 'x'.repeat(real.length) }, sid);
+    await run('parsed, not run', 'Runtime.evaluate', { expression: `(function(){const module={};${real}});1` }, sid, 30);
+    await run('parsed and run', 'Runtime.evaluate', { expression: `(function(){const module={};${real}})();1` }, sid, 30);
+  },
   async network(kind, c) {
     for (const path of ['/', '/app', '/scripts', '/fresh']) {
       const { sid } = await page(c);
