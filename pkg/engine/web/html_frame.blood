@@ -56,7 +56,7 @@ priv fn frame_origin(h: Host, doc: u32) -> str {
     "null"
 }
 /// Which documents may share parsed scripts with the current one: those of its origin, below a window of the same
-/// origin as its own. Like the network's caches in browsers, so that no site learns what another one loads.
+/// origin as its own (see `js.ScriptPlace`). Like the network's caches in browsers, so that no site learns what another one loads.
 /// Empty for an opaque origin.
 pub fn Host.script_site(h: Host) -> str {
     let own = frame_origin(h, h.at)

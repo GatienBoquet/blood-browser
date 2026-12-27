@@ -14,7 +14,7 @@ pub fn Runtime.eval_client(mut rt: Runtime, source: str, name: str) -> Value fai
     eval_source(mut rt, source, name, .Client)?
 }
 
-priv fn eval_source(mut rt: Runtime, source: str, name: str, from: From) -> Value fails { Throw } {
+priv fn eval_source(mut rt: Runtime, source: str, name: str, from: ScriptFrom) -> Value fails { Throw } {
     rt.poll()?
     if source.len() > rt.heap_limit {
         rt.terminated = true
@@ -23,10 +23,10 @@ priv fn eval_source(mut rt: Runtime, source: str, name: str, from: From) -> Valu
     let tree = parse_web(mut rt.host, source, from, false) catch {
         js.ast.SyntaxError { message, pos } => { fail source_error(mut rt, message, source, name, pos) }
     }
-    rt.eval_program(move tree, name, from is .External && eligible(rt.host, source.len()))?
+    rt.eval_program(move tree, name, place_for(rt.host, source.len(), from, false))?
 }
 
-pub fn Runtime.eval_program(mut rt: Runtime, move tree: js.ast.Program, name: str, reusable: bool = false) -> Value fails { Throw } {
+pub fn Runtime.eval_program(mut rt: Runtime, move tree: js.ast.Program, name: str, move place: Option<ScriptPlace> = .None) -> Value fails { Throw } {
     if tree.is_module {
         return rt.run_module_program(move tree, name, false)?
     }
@@ -46,7 +46,10 @@ pub fn Runtime.eval_program(mut rt: Runtime, move tree: js.ast.Program, name: st
     let f = closure(mut rt, first, env)
     // A one-function script may retire all syntax during this very call.
     // Reserve it before compiling and publish only successful scripts.
-    rt.units[index].reusable = reusable
+    if move place is .Some(p) {
+        rt.units[index].reusable = true
+        rt.units[index].place = move p
+    }
     rt.call_open(f, rt.global(), []) catch {
         Throw { v } => { rt.units[index].reusable = false; fail Throw { v } }
     }
