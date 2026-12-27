@@ -721,3 +721,25 @@ test "a cached typed array length follows its buffer and any replaced getter" {
     verify_script("${read}class T extends Uint8Array{get length(){return super.length*2}};[read(new Uint8Array(4)),read(new T(4)),read([1,2]),read('abc')].join()", "4,8,2,3")?
     verify_script("${read}let a=new Uint8Array(4),b=new Uint8Array(4),c=new Uint8Array(4),r=[read(a)];Object.setPrototypeOf(a,[1,2]);Object.setPrototypeOf(b,function(x,y,z){});Object.setPrototypeOf(c,null);r.push(read(a),read(b),read(c));r.join()", "4,2,3,")?
 }
+
+test "sequences, kept operands and calls of captured functions evaluate in order" {
+    verify_script("""
+        let log=[]; function out(x){log.push(x);return x}
+        function f(a,b){
+            a.n+(out(1),b);
+            let r=a.n+(out(2),out(3),b), t=(r+=1,a.n=a.m=r,a.n++,a.k?1:2);
+            if(out(4),a.n&1)r+='odd';else r+='even'; if((r+='!',t)===2)r+=t;
+            a.n=a?(a={n:7},a.n):0; a.n|=8; a.n-=(b=3,b); return [r,t,a.n,a.m,b].join('|')
+        }
+        let o={n:1}; f(o,5)+' '+[o.n,o.m,log.join('')].join()
+        """, "7even!2|2|12||3 7,7,1234")?
+    verify_script("""
+        let run=(function(){
+            let g=(a,b,c)=>[a,b,c].join('/'), later;
+            function h(x,y){var u,v; let first=u; u=x; v=g(x,y); g=(a)=>'new'+a; let s=g(y,1)+g(null)+g('t',!0); return [String(first),u,v,s].join()}
+            function early(q){return late(q,1)} let caught; try{early(2)}catch(e){caught=e.name} let late=(m,n)=>m+n;
+            try{later(1)}catch(e){caught+=':'+e.message}
+            return ()=>h(1,2)+' '+caught+' '+early(4)
+        })(); run()
+        """, "undefined,1,1/2/,new2newnullnewt ReferenceError:later is not a function 5")?
+}

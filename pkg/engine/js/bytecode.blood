@@ -302,6 +302,8 @@ struct Builder {
     tries: u32 = 0
     optional: Vec<u32> = []
     loops: Vec<Target> = []
+    /// Where `effect` leaves values that nobody wants.
+    sink: u32 = 0
     aliases: Vec<(u32, u32)> = []
     next: u32 = 5
     high: u32 = 5
@@ -399,7 +401,9 @@ priv const READ_AT: u32 = 92
 priv const WRITE_AT: u32 = 93
 priv const WITH_THIS: u32 = 94
 priv const PARAMETERS_DONE: u32 = 95
-priv const SUPER_BASE: u32 = 123
+priv const SUPER_BASE: u32 = 134
+/// BARE_CALL of a captured variable: c holds the arguments' number, the levels out and the slot, from the low byte up.
+priv const CALL_SCOPED: u32 = 123
 priv const INIT_INSTANCE: u32 = 124
 priv const DIRECT_LIST: u32 = 125
 priv const ENUM_NEXT: u32 = 113
@@ -457,6 +461,12 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
         while prefix < 8 && prefix < b.code.len() &&
             b.code[prefix] == (ARG | ((prefix + 5) << 8) | (prefix << 16)) { prefix += 1 }
         rt.funcs[number].prefix = prefix.to_u8()
+        rt.funcs[number].body = prefix.to_u8()
+        // Variables right behind the parameters, that begin as undefined.
+        if prefix < b.code.len() && b.code[prefix] & 0xFF00_FFFF == (CLEAR | ((prefix + 5) << 8)) {
+            rt.funcs[number].cleared = (b.code[prefix] >> 16).to_u8()
+            rt.funcs[number].body += 1
+        }
         if rt.funcs[number].leaf == 0 {
             rt.funcs[number].expression = summarize(b.code, prefix, ast.kind is .Arrow, b.site_base)
             if prefix == ast.arity && rt.funcs[number].expression.op == 0 {
@@ -1058,7 +1068,10 @@ priv fn expr(mut b: Builder, u: Unit, id: u32, dst: u32) {
                 b.patch(k)
             }
         }
-        .Seq => { for x in u.tree.list(n.a) { expr(mut b, u, x, dst) } }
+        .Seq => {
+            let parts = u.tree.list(n.a)
+            for i in 0..parts.len() { if b.script || i + 1 == parts.len() { expr(mut b, u, parts[i], dst) } else { effect_into(mut b, u, parts[i], dst) } }
+        }
         .Function | .Arrow => b.emit(CLOSURE, dst, b.first + n.a, 0)
         .Class => compile_class(mut b, u, n.a, dst, NIL)
         .SuperCall => {
@@ -1131,7 +1144,7 @@ priv fn assignment(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) {
         pattern(mut b, u, n.a, dst, false)
         return
     }
-    let p = place(mut b, u, n.a)
+    let p = if u.tree.nodes[n.a].op is .Member && (n.op is .Update || preserves_locals(u, n.b, 12)) { direct_place(mut b, u, n.a) } else { place(mut b, u, n.a) }
     if n.op is .Assign {
         expr(mut b, u, n.b, dst)
         infer_binding_name(mut b, u, n.a, n.b, dst)
@@ -1166,6 +1179,7 @@ priv fn call_expr(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) {
     let this = b.reg()
     let callee = u.tree.nodes[n.a]
     let bare = false
+    let captured = NIL
     if callee.op is .Chain && (u.tree.nodes[callee.a].op is .Member | .Index | .Private) {
         let start = b.optional.len()
         let p = place(mut b, u, callee.a)
@@ -1212,7 +1226,19 @@ priv fn call_expr(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) {
         b.emit(if p.op == READ_AT { WITH_THIS } else { MOV }, this, p.base, 0)
         b.next = this + 1
     } else {
+        let before = b.code.len()
+        let positions = b.call_positions.len()
         expr(mut b, u, n.a, f)
+        if n.op is .Call && callee.op is .Ident && n.flags & (js.ast.F_EVAL | js.ast.F_OPTIONAL) == 0 && b.code.len() == before + 1 && b.code[before] & 255 == SCOPED && u.tree.list(n.b).len() < 256 {
+            // Registers and constants can wait until the function has been read: one instruction for both.
+            let plain = true
+            for x in u.tree.list(n.b) { if local_read(b, u, u.tree.nodes[x]) == NIL && constant_value(u, x).is_empty() { plain = false; break } }
+            if plain {
+                captured = ((b.code[before] >> 16 & 255) << 8) | (b.code[before] >> 24 << 16)
+                b.code.truncate(before)
+                b.call_positions.truncate(positions)
+            }
+        }
         bare = n.op is .Call && n.flags & js.ast.F_EVAL == 0
         if !bare { b.load(this, UNDEFINED) }
     }
@@ -1257,6 +1283,7 @@ priv fn call_expr(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) {
             expr(mut b, u, x, arg)
             before = if from != NIL && (from | arg) < 256 { from } else { NIL }
         }
+        if captured != NIL { b.emit(CALL_SCOPED, dst, f, captured | u.tree.list(n.b).len().to_u32()); return }
         b.emit(if n.op is .New { NEW } else if n.flags & js.ast.F_EVAL != 0 { DIRECT } else if bare { BARE_CALL } else { CALL }, dst, f, u.tree.list(n.b).len().to_u32())
     }
 }
@@ -2006,6 +2033,12 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
             to.push(b.code.len().to_u32() - 2)
             return
         }
+        .Seq if !b.script => {
+            let parts = u.tree.list(n.a)
+            for i in 0..parts.len() - 1 { effect_into(mut b, u, parts[i], tmp) }
+            branch(mut b, u, parts[parts.len() - 1], tmp, when, mut to)
+            return
+        }
         .Binary if op == 9 => { bits_test(mut b, u, n, tmp, if when { 10 } else { 9 }, mut to); return }
         _ => {}
     }
@@ -2069,6 +2102,14 @@ priv fn into_local(mut b: Builder, u: Unit, id: u32, local: u32) -> bool {
     true
 }
 
+/// `effect` in the middle of an expression, where register 0 may hold a part of it: `free` holds nothing yet.
+priv fn effect_into(mut b: Builder, u: Unit, id: u32, free: u32) {
+    let before = b.sink
+    b.sink = free
+    effect(mut b, u, id)
+    b.sink = before
+}
+
 /// An expression whose value nobody wants.
 priv fn effect(mut b: Builder, u: Unit, id: u32) {
     if !b.error.is_empty() { return }
@@ -2100,9 +2141,9 @@ priv fn effect(mut b: Builder, u: Unit, id: u32) {
         .Assign if u.tree.nodes[n.a].op is .Ident => {
             let r = mutable_local(b, u, u.tree.nodes[n.a])
             if r != NIL && into_local(mut b, u, n.b, r) { infer_binding_name(mut b, u, n.a, n.b, r) }
-            else { expr(mut b, u, id, 0) }
+            else { expr(mut b, u, id, b.sink) }
         }
-        _ => { if !discarded(mut b, u, id) { expr(mut b, u, id, 0) } }
+        _ => { if !discarded(mut b, u, id) { expr(mut b, u, id, b.sink) } }
     }
     b.next = saved
     b.depth -= 1
@@ -2231,7 +2272,15 @@ priv fn preserves_locals(u: Unit, id: u32, budget: u32) -> bool {
         }
         return true
     }
-    if n.op is .Binary | .Index {
+    if n.op is .Binary | .Index | .And | .Or | .Coalesce {
+        return preserves_locals(u, n.a, budget - 1) && preserves_locals(u, n.b, budget - 1)
+    }
+    if n.op is .Unary { return preserves_locals(u, n.a, budget - 1) }
+    if n.op is .Cond {
+        return preserves_locals(u, n.a, budget - 1) && preserves_locals(u, n.b, budget - 1) && preserves_locals(u, n.c, budget - 1)
+    }
+    // `a.x = a.y = v` writes properties only.
+    if n.op is .Assign && (u.tree.nodes[n.a].op is .Member | .Index) {
         return preserves_locals(u, n.a, budget - 1) && preserves_locals(u, n.b, budget - 1)
     }
     false
@@ -2254,12 +2303,12 @@ priv fn discarded(mut b: Builder, u: Unit, id: u32) -> bool {
             b.emit(STEP_LOCAL, r, 0, if n.flags & js.ast.F_DEC == 0 { 0 } else { 1 })
             return true
         }
-        if !preserves_locals(u, n.b, 5) { return false }
+        if !preserves_locals(u, n.b, 12) { return false }
         let rhs = binary_rhs(mut b, u, n.b)
         b.emit_raw(BIN + (n.flags.to_u32() & 31), r, r, rhs)
         return true
     }
-    if n.op is .Assign && (u.tree.nodes[n.a].op is .Member | .Index) && preserves_locals(u, n.b, 5) {
+    if n.op is .Assign && (u.tree.nodes[n.a].op is .Member | .Index) && preserves_locals(u, n.b, 12) {
         let p = direct_place(mut b, u, n.a)
         let src = local_read(b, u, u.tree.nodes[n.b])
         if src == NIL {

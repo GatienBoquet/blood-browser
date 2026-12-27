@@ -209,10 +209,11 @@ priv fn push_frame(mut rt: Runtime, args: u32, argc: u32, target: Value, dst: u3
     }
     let prefix = info.prefix.to_u32()
     for i in 0u32..prefix { rt.stack[base + 5 + i] = if i < argc { rt.stack[args + 2 + i] } else { UNDEFINED } }
+    for i in prefix..prefix + info.cleared.to_u32() { rt.stack[base + 5 + i] = UNDEFINED }
     let async = info.async_fn && !info.generator
     let owner = if async { start_async(mut rt) } else { target }
     rt.frames.push(Frame {
-        pc: info.start + prefix, base, first_site: info.first_site, func: number, dst, argc, args: args + 2, handler: rt.handlers.len().to_u32()
+        pc: info.start + info.body.to_u32(), base, first_site: info.first_site, func: number, dst, argc, args: args + 2, handler: rt.handlers.len().to_u32()
         flags: if async { FRAME_RESUMED } else if target.is_object() { FRAME_CONSTRUCT } else { 0 }, realm: rt.realm, new_target: owner
     })
     if target.is_object() { rt.frames[rt.frames.len() - 1].caller_realm = caller_realm }
@@ -416,7 +417,12 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     }
                     holds = v == TRUE
                 }
-                if !holds { pc = b }
+                // With a check of its own the compiler keeps this a branch, which the processor can predict. As a
+                // conditional move, every comparison of a script holds up the instruction after it.
+                if !holds {
+                    if b.to_u64() >= rt.code.len() { fail rt.syntax_error("Invalid jump") }
+                    pc = b
+                }
             }
             LOOP_LT => {
                 let x = rt.stack[dst]
@@ -781,7 +787,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     fill_site(mut rt, c, o, op == GET)
                 }
             }
-            CALL | NEW | DIRECT | BARE_CALL | INVOKE => {
+            CALL | NEW | DIRECT | BARE_CALL | CALL_SCOPED | INVOKE => {
                 rt.frames[fi].pc = pc
                 if op == INVOKE {
                     c += frame.first_site
@@ -797,6 +803,13 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                     c = if param == 0 { 0 } else { 1 }
                     if param != 0 { rt.stack[base + b + 2] = rt.stack[base + param - 1] }
                 } else if op == BARE_CALL { rt.stack[base + b + 1] = UNDEFINED }
+                else if op == CALL_SCOPED {
+                    let function = Value { bits: rt.heap[env_slot(rt, scope_out(rt, rt.stack[base + 1], (c >> 8) & 255), c >> 16)] }
+                    if function.is_empty() { fail rt.reference_error("Cannot access before initialization") }
+                    rt.stack[base + b] = function
+                    rt.stack[base + b + 1] = UNDEFINED
+                    c &= 255
+                }
                 rt.fuel -= 1
                 if rt.fuel <= 0 {
                     rt.safepoint()
@@ -845,6 +858,8 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                         let start = rt.funcs[n].start
                         let first_site = rt.funcs[n].first_site
                         let prefix = rt.funcs[n].prefix.to_u32()
+                        let cleared = rt.funcs[n].cleared.to_u32()
+                        let body = start + rt.funcs[n].body.to_u32()
                         let end = top.to_u64() + rt.funcs[n].regs.to_u64()
                         let this = rt.stack[args + 1]
                         if op != NEW && way != WAY_FULL && start != NIL && fi < 15999 &&
@@ -858,7 +873,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                             rt.stack[top+3] = f
                             rt.stack[top+4] = UNDEFINED
                             for i in 0u32..prefix { rt.stack[top+5+i] = if i < c { rt.stack[args+2+i] } else { UNDEFINED } }
-                            let body = start + prefix
+                            for i in prefix..prefix + cleared { rt.stack[top+5+i] = UNDEFINED }
                             rt.top = end.to_u32()
                             let handler = rt.handlers.len().to_u32()
                             // Made twice on purpose: to copy the one just made, the processor has to wait until its

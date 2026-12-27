@@ -15,6 +15,9 @@ pub struct Func {
     pub short: bool = false
     /// Initial contiguous ARG instructions that frame setup can copy directly.
     pub prefix: u8 = 0
+    /// Registers behind those that it makes undefined, and the instructions that both stand for.
+    pub cleared: u8 = 0
+    pub body: u8 = 0
     pub leaf: u32 = 0
     pub expression: InlineExpr = InlineExpr {}
     pub first_site: u32 = 0

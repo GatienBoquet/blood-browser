@@ -30,10 +30,11 @@ python3 bench/js/run.py --local --no-build -n 5 --baseline out/before 2>&1 | tai
 perf record -q -F 8000 -g -o perf/out/warm.data out/jsbench 1 $S
 perf report --no-inline -g none -i perf/out/warm.data --no-children --sort symbol --stdio 2>/dev/null | grep -v '^#' | grep -v '^$' | head -25
 echo "== loop head"; objdump -d --no-show-raw-insn out/jsbench 2>/dev/null | awk "/<.*engine_js.dispatch.*>:/{p=1} p{print; if(++n>140) exit}"
+echo "== conditional moves"; objdump -d --no-show-raw-insn out/jsbench | awk "/<.*engine_js.dispatch.*>:/{p=1} /^$/{p=0} p" > perf/out/asm.txt; grep -c cmov perf/out/asm.txt; grep -B9 -A3 cmov perf/out/asm.txt | cut -c1-90 | head -150
 echo "== the hottest lines"
 perf report --no-inline -g none -i perf/out/warm.data --no-children --sort srcline --stdio 2>/dev/null | grep -v '^#' | grep -v '^$' | head -5
 sym=$(nm out/jsbench | awk '/engine_js.dispatch\$/{print $3; exit}')
 perf annotate -i perf/out/warm.data --stdio -l -s "$sym" 2>/dev/null > perf/out/dispatch.txt
-grep -E '^ +[0-9]+\.[0-9]+ ' perf/out/dispatch.txt | sort -rn | head -50
+grep -E '^ +[0-9]+\.[0-9]+ ' perf/out/dispatch.txt | sort -rn | head -90
 echo "== instructions"
 git apply -C1 perf/tally.patch && blood build jsbench.main -o out/jstally | tail -3 && out/jstally 1 $S | python3 perf/tally.py
