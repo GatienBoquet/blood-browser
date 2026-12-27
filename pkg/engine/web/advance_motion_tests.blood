@@ -27,3 +27,18 @@ test "explicit clock jumps shift independent realm origins with the main timelin
     jump(mut p.host,step)
     assert performance_epoch(p.host) == before - step
 }
+
+test "a time survives the way to a document's own clock and back" {
+    let p = input_page("<p>Test</p>")?
+    defer p.close()
+    let began = p.host.scheduler.epoch
+    for i in 1u64..400 {
+        // Later than the page's clock, as in a frame or after a navigation, and earlier.
+        p.host.platform.realm.epoch = if i % 2 == 0 { began + i * 1_234_567 } else { began - i * 7_654_321 % (began / 2) }
+        let ms = (i * 181_131_077 + i * i).to_f64() / 1000000.0
+        assert scheduler_clock(p.host, document_clock(p.host, ms)) == ms
+    }
+    p.host.platform.realm.epoch = began + 1_500_000
+    assert document_clock(p.host, 2.0) == 0.5 && scheduler_clock(p.host, 0.5) == 2.0
+    assert (scheduler_clock(p.host, 1.0 / 3.0) - 1.5 - 1.0 / 3.0).abs() < 1.0e-9
+}

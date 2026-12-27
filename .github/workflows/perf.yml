@@ -7,6 +7,7 @@ on:
     branches: ['perf/**']
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: perf-${{ github.ref }}
   cancel-in-progress: true
@@ -41,6 +42,9 @@ jobs:
       - run: node tests/smoke/smoke.mjs perf/new/bin/blood-browser --js
         continue-on-error: true
       - run: NODE_ENV=production node perf/bench.mjs chromium stock new
+      - run: bash perf/cdp.sh
+        if: always()
+        env: { GH_TOKEN: '${{ github.token }}' }
   packages:
     if: contains(github.event.head_commit.message, '[test]')
     runs-on: ubuntu-24.04
