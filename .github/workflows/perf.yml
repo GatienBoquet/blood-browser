@@ -1,0 +1,121 @@
+name: Perf
+# One change against the same origin/main without it: tests, CDP suite and timings on one machine.
+on:
+  push:
+    branches: ['perf/pr-slots']
+permissions:
+  contents: read
+env: { MAIN: 122090ecb96fc79dd2f4f1afed855645023bce49, CHANGE: a4f8dd55339e6af03bef19f251cff12aab88af4d }
+concurrency:
+  group: perf-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  variants:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq clang lld > /dev/null
+          ./install.sh toolchain; bash perf/setup.sh
+          PATH="$HOME/.blood/bin:$PATH" BLOOD_QUERY_V2_COLD=1 bash perf/variants.sh
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy: { matrix: { which: [main, new] } }
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - run: git checkout -q $([ ${{ matrix.which }} = main ] && echo $MAIN || echo $CHANGE)
+      - run: packaging/ci/provision-compiler-memory.sh
+      - run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq clang lld fonts-liberation binutils > /dev/null
+          echo "BLOOD_SYSROOT=$(packaging/glibc/sysroot.sh x64 "$RUNNER_TEMP/sysroot")" >> "$GITHUB_ENV"
+          echo "BLOOD_CC=$PWD/packaging/glibc/clang" >> "$GITHUB_ENV"
+      - run: export BLOOD_QUERY_V2_COLD=1; time ./install.sh build --prefix "$PWD/built"
+      - uses: actions/upload-artifact@v7
+        with: { name: "browser-${{ matrix.which }}", path: built/bin/blood-browser }
+  compare:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash perf/setup.sh
+      - uses: actions/download-artifact@v7
+        with: { path: perf/built, pattern: 'browser-*' }
+      - run: |
+          chmod +x perf/built/*/blood-browser
+          export NODE_ENV=production MAINBIN=$PWD/perf/built/browser-main/blood-browser NEW=$PWD/perf/built/browser-new/blood-browser
+          ROUNDS=9 node perf/bench.mjs chromium main new
+          cd perf; for i in 1 2 3; do BIN=$MAINBIN node rerender.mjs | sed 's/new:/main:/'; BIN=$NEW node rerender.mjs | grep new:; done
+  cdp:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy: { fail-fast: false, matrix: { which: [main, new] } }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with: { name: "browser-${{ matrix.which }}", path: bin }
+      - run: sudo apt-get update -qq; sudo apt-get install -y -qq fonts-liberation > /dev/null; chmod +x bin/blood-browser; npm ci --prefix tests/cdp
+      - run: node tests/smoke/smoke.mjs bin/blood-browser --js
+      - if: always()
+        run: node tests/cdp/run.mjs --browser bin/blood-browser --jobs 3 2>&1 | tail -40
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: packaging/ci/provision-compiler-memory.sh
+      - run: sudo apt-get update -qq; sudo apt-get install -y -qq clang lld fonts-liberation > /dev/null; ./install.sh toolchain
+      # With four threads the compiler of these tests needs over 20 GB.
+      - run: PATH="$HOME/.blood/bin:$PATH" BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 BLOOD_THREADS=2 BLOOD_JOBS=2 blood test pkg/engine --slowest 10
+  suite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: { side: [before, after] }
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - if: matrix.side == 'before'
+        run: git checkout -q $MAIN # build 3, before the first batch of interpreter work
+      - run: packaging/ci/provision-compiler-memory.sh
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation python3-yaml > /dev/null
+          ./install.sh toolchain
+      - run: |
+          export PATH="$HOME/.blood/bin:$PATH"
+          sed -i 's/timeout=300, check=True/timeout=1500, check=True/' tests/test262/run.py
+          mkdir -p out
+          time bash tests/test262/full.sh out/262 || true
+          test -s out/262/combined.json
+          # Cases that differed by the time limit in run 52079898935: alone, five times.
+          for i in 1 2 3 4 5; do
+            python3 tests/test262/run.py --no-build --full --jobs 1 --batch 1 --report out/alone-$i.json \
+              intl402/Temporal/ZonedDateTime/prototype/getTimeZoneTransition/transition-at-instant-boundaries.js \
+              intl402/Intl/supportedValuesOf/currencies-accepted-by-DisplayNames.js \
+              staging/sm/Array/toSpliced-dense.js staging/sm/TypedArray/sort_large_countingsort.js > /dev/null || true
+            python3 -c "import json; r=json.load(open('out/alone-$i.json')); print('ALONE', dict(r['directories']['.']), [f[:3] for f in r['failures']])"
+          done
+      - uses: actions/upload-artifact@v7
+        with: { name: "${{ matrix.side }}", path: out/262/combined.json }
+  compare262:
+    needs: suite
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v7
+      - run: |
+          python3 - <<'P'
+          import json
+          a, b = (json.load(open(f'{s}/combined.json')) for s in ('before', 'after'))
+          for n, x in (('before', a), ('after', b)): print(n, x['directories']['.'])
+          fa, fb = ({(f[0], f[1]): f[2] for f in x['failures']} for x in (a, b))
+          for title, x, y in (('NEW FAILURES', fb, fa), ('NOW PASSING', fa, fb)):
+              only = sorted(set(x) - set(y)); print(title, len(only))
+              for k in only[:60]: print('  ', *k, x[k][:160].replace('\n', ' '))
+          P
