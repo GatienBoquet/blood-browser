@@ -3,11 +3,11 @@
 // 2. The same steps by a bare DevTools client: no injected script, no frames waited for, waits by MutationObserver.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 const here = import.meta.dirname;
-let wire = null; globalThis.__wire = (d, m) => wire?.push([performance.now(), d, m]);
+let wire = null, injected = null; globalThis.__wire = (d, m) => { wire?.push([performance.now(), d, m]); if (d === 'send' && !injected && JSON.stringify(m.params ?? {}).length > 100000) { injected = m; const a = m.params.arguments?.find((x) => typeof x.value === 'string' && x.value.length > 100000); injected.text = a ? a.value : m.params.functionDeclaration ?? m.params.expression; if (injected.text.startsWith('(') === false && m.params.functionDeclaration) injected.text = `(${injected.text})`; } };
 const { chromium } = createRequire(import.meta.url)('playwright');
 const now = () => performance.now(), sleep = (n) => new Promise((r) => setTimeout(r, n));
 const med = (l) => [...l].sort((a, b) => a - b)[l.length >> 1];
@@ -15,17 +15,21 @@ const site = spawn(process.execPath, [join(here, 'serve.mjs')], { stdio: ['ignor
 const base = `http://127.0.0.1:${String(await new Promise((r) => site.stdout.once('data', r))).trim()}`;
 const dir = readdirSync(join(here, 'node_modules/@context-dot-dev')).find((n) => /linux/.test(n));
 const stock = join(here, 'node_modules/@context-dot-dev', dir, 'bin/blood-browser');
-/** Nanoseconds the threads of a process and all below it have run (threads that ended are not counted). */
+/** Processor ms of a process and all below it, those that ended included (ticks of 10 ms: divide over many runs). */
 function ran(root) {
-  const all = readdirSync('/proc').filter((p) => /^\d+$/.test(p)).flatMap((p) => { try { const s = readFileSync(`/proc/${p}/stat`, 'utf8'); return [[+p, +s.slice(s.lastIndexOf(')') + 2).split(' ')[1]]]; } catch { return []; } });
+  const all = readdirSync('/proc').filter((p) => /^\d+$/.test(p)).flatMap((p) => { try { const s = readFileSync(`/proc/${p}/stat`, 'utf8'); const f = s.slice(s.lastIndexOf(')') + 2).split(' '); return [[+p, +f[1], +f[11] + +f[12] + +f[13] + +f[14]]]; } catch { return []; } });
   const mine = new Set([root]); let n; do { n = mine.size; for (const [p, up] of all) if (mine.has(up)) mine.add(p); } while (n !== mine.size);
-  let ns = 0; for (const p of mine) try { for (const t of readdirSync(`/proc/${p}/task`)) ns += +readFileSync(`/proc/${p}/task/${t}/schedstat`, 'utf8').split(' ')[0]; } catch {}
-  return ns / 1e6;
+  return all.filter((p) => mine.has(p[0])).reduce((a, p) => a + p[2], 0) * 10;
+}
+/** The headless shell that Playwright runs by default. */
+function shell() {
+  const root = join(homedir(), '.cache/ms-playwright'), dir = join(root, readdirSync(root).find((n) => n.startsWith('chromium_headless_shell'))), inner = join(dir, readdirSync(dir).find((n) => n.startsWith('chrome-')));
+  return join(inner, readdirSync(inner).find((n) => /^(chrome-)?headless[-_]shell$/.test(n)));
 }
 async function open(kind) {
   const port = 20000 + Math.floor(Math.random() * 20000);
   const p = kind === 'chromium'
-    ? spawn(chromium.executablePath().replace(/chromium-(\d+).*/, (m, v) => { const d = m && join(chromium.executablePath().split('chromium-')[0], `chromium_headless_shell-${v}`); const i = readdirSync(d).find((n) => n.startsWith('chrome')); return `chromium_headless_shell-${v}/${i}/${readdirSync(join(d, i)).find((n) => /headless.shell$/.test(n))}`; }), ['--headless', '--no-sandbox', '--disable-gpu', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'c-'))}`], { stdio: 'ignore' })
+    ? spawn(shell(), ['--headless', '--no-sandbox', '--disable-gpu', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'c-'))}`], { stdio: 'ignore' })
     : spawn(stock, ['serve', '--cdp', '--port', String(port)], { stdio: 'ignore' });
   for (let i = 0; ; i++) try { const v = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json(); return { p, ws: v.webSocketDebuggerUrl }; } catch (e) { if (i > 3000) throw e; await sleep(3); }
 }
@@ -76,6 +80,7 @@ for (const kind of process.argv.slice(2)) {
     console.log(`  ${(count / N).toFixed(1)} commands, one unanswered for ${(busy / N).toFixed(1)} ms per run; per run, summed: ` + Object.entries(by).map(([w, l]) => [w, l.length / N, l.reduce((a, x) => a + x, 0) / N, med(l)]).sort((a, z) => z[2] - a[2]).slice(0, 14).map(([w, n, s, m]) => `${w} x${n.toFixed(1)} = ${s.toFixed(1)} (median ${m.toFixed(2)})`).join('; '));
   }
   await b.close().catch(() => {}); p.kill('SIGKILL');
+  if (process.env.ONLY) continue;
   ({ p, ws } = await open(kind)); const c = await Bare.to(ws); const kept = await bareOpen(c, plain);
   for (const [name, run] of Object.entries({
     'dialog and form': (T, i) => bareDialog(c, kept.s, i, T),
@@ -87,6 +92,26 @@ for (const kind of process.argv.slice(2)) {
     const steps = {}; const T = async (n, f) => { const t = now(); const v = await f(); (steps[n] ??= []).push(now() - t); return v; }; for (let i = 0; i < N; i++) await run(T, i);
     console.log(`${kind} | bare client | ${name}: ${wall.toFixed(1)} ms, client cpu ${node.toFixed(1)}, browser cpu ${cpu.toFixed(1)}; medians: ${Object.entries(steps).map(([n, l]) => `${n} ${med(l).toFixed(1)}`).join(', ')}`);
   }
+  // What the page's own work is made of, as the browser counts it.
+  const parts = {}, keys = ['ScriptDuration', 'RecalcStyleDuration', 'LayoutDuration', 'TaskDuration'];
+  for (let i = 0; i < N; i++) {
+    const o = await bareOpen(c, plain); await c.send('Performance.enable', {}, o.s);
+    const read = async () => Object.fromEntries((await c.send('Performance.getMetrics', {}, o.s)).metrics.map((m) => [m.name, m.value * 1000]));
+    const zero = await read(); await bareDialog(c, o.s, i, plain); const end = await read();
+    for (const k of keys) { (parts[`until hydrated ${k}`] ??= []).push(zero[k]); (parts[`dialog ${k}`] ??= []).push(end[k] - zero[k]); }
+    // Playwright's injected script alone, in a world of its own on the ready page, and an empty one beside it.
+    if (injected) for (const [n, empty] of [['world with nothing', true], ['world with the injected script', false], ['again in another world', false]]) {
+      const { frameTree } = await c.send('Page.getFrameTree', {}, o.s); const t = now();
+      const { executionContextId } = await c.send('Page.createIsolatedWorld', { frameId: frameTree.frame.id, worldName: n }, o.s);
+      const q = { ...injected.params, returnByValue: false }; delete q.uniqueContextId; delete q.objectId; q.arguments = q.arguments?.map((a) => a.objectId ? { value: 0 } : a);
+      if (injected.method === 'Runtime.evaluate') q.contextId = executionContextId; else q.executionContextId = executionContextId;
+      if (empty) await c.send('Runtime.evaluate', { expression: '1', contextId: executionContextId }, o.s);
+      else { const e = q.functionDeclaration ? null : await c.send('Runtime.evaluate', q, o.s); if (!e) { await c.send('Runtime.evaluate', { expression: injected.text, contextId: executionContextId }, o.s); } else if (e.exceptionDetails) (parts['injected script threw'] ??= []).push(0); }
+      (parts[n] ??= []).push(now() - t);
+    }
+    await c.send('Target.disposeBrowserContext', { browserContextId: o.browserContextId });
+  }
+  console.log(`${kind} | in the page, medians: ${Object.entries(parts).map(([n, l]) => `${n} ${med(l).toFixed(1)}`).join('; ')}; injected via ${injected?.method} ${JSON.stringify(injected?.params)?.length}`);
   c.ws.close(); p.kill('SIGKILL');
 }
 site.kill(); process.exit(0);
