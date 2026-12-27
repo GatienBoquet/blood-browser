@@ -7,9 +7,6 @@ on:
     branches: ['perf/**']
 permissions:
   contents: read
-  actions: read
-env:
-  GH_TOKEN: ${{ github.token }}
 concurrency:
   group: perf-${{ github.ref }}
   cancel-in-progress: true
@@ -37,15 +34,25 @@ jobs:
           echo "BLOOD_SYSROOT=$(packaging/glibc/sysroot.sh x64 "$RUNNER_TEMP/sysroot")" >> "$GITHUB_ENV"
           echo "BLOOD_CC=$PWD/packaging/glibc/clang" >> "$GITHUB_ENV"
       # Without the compiler's store, which nobody reads again here: 8 minutes instead of more than 24.
-      - run: export BLOOD_QUERY_V2_COLD=1; export BLOOD_KEEP_SYMS=1; time ./install.sh build --prefix "$PWD/perf/new"
+      # As the release is built: ThinLTO, and a profile made from this very source (bench/pgo).
+      - run: |
+          export PATH="$HOME/.blood/bin:$PATH" RUNNER_TEMP=$PWD/perf SYSTEM=linux-x64
+          sudo apt-get install -y -qq llvm > /dev/null
+          (while sleep 30; do free -m | awk 'NR > 1 { printf "%s %s MB used; ", $1, $3 }'; echo; done) &
+          sed -n '/- name: Build$/,/- name: Ad-hoc/p' .github/workflows/programs.yml | sed -n '/run: |/,$p' | sed '1d;$d' > /tmp/step.sh; cat /tmp/step.sh
+          bash -eo pipefail /tmp/step.sh
+          mv perf/stage perf/new
       - uses: actions/upload-artifact@v7
         with: { name: blood-browser, path: perf/new/bin/blood-browser }
       - run: bash perf/setup.sh
       - run: node tests/smoke/smoke.mjs perf/new/bin/blood-browser --js
         continue-on-error: true
-      - run: NODE_ENV=production node perf/bench.mjs chromium stock new
-      - run: BIN="$PWD/perf/new/bin/blood-browser" bash perf/pages.sh
-        if: always()
+      - run: (cd tests/cdp && npm ci --silent) && node tests/cdp/run.mjs --browser "$PWD/perf/new/bin/blood-browser" --jobs 3 --quiet --timeout 20000 2>&1 | tail -30
+        continue-on-error: true
+      - run: NODE_ENV=production ROUNDS=7 node perf/bench.mjs chromium stock new
+      - run: cd perf && NODE_ENV=production BIN="$PWD/new/bin/blood-browser" node rerender.mjs
+      # The options of this branch, each against Chromium with the same one.
+      - run: NODE_ENV=production OPTION_ARGS=--disable-frame-rate-limit node perf/bench.mjs chromium-free new option
   packages:
     if: contains(github.event.head_commit.message, '[test]')
     runs-on: ubuntu-24.04

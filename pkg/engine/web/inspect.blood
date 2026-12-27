@@ -279,7 +279,7 @@ pub fn Page.take_refresh(mut p: Page, doc: u32) -> Option<(f64, str)> {
 
 /// A child-frame navigation has committed. Keep the existing request id:
 /// an attachment or failed request must not destroy the previous document.
-pub fn Page.commit_frame(mut p: Page, doc: u32, id: net.ReqId, referrer: str, move head: net.Head) -> u32 {
+pub fn Page.commit_frame(mut p: Page, doc: u32, id: net.ReqId, referrer: str, move head: net.Head, start_ns: u64) -> u32 {
     if doc == 0 || doc >= p.host.documents() { return doc }
     let back = p.host.at
     let gone: Vec<u64> = []
@@ -296,6 +296,7 @@ pub fn Page.commit_frame(mut p: Page, doc: u32, id: net.ReqId, referrer: str, mo
     p.host.view.phase = .Requested
     p.host.doc.url = head.url.clone()
     p.host.view.referrer = base.own(referrer)
+    p.host.timing_control_navigation(id.raw, net.Request { url: head.url.clone(), dest: .Frame, mode: .Navigate }, start_ns)
     p.host.loads.insert(id.raw, Pending { doc: made, what: .Document })
     p.host.active += 1
     head.wire = .None
@@ -358,9 +359,7 @@ pub fn Page.read_upload(mut p: Page, path: str) -> Option<Vec<net.UploadFile>> {
     p.host.io.send(.ReadUpload { id, path: base.own(path) })
     let until = now() + 20_000_000_000
     loop {
-        let t = now()
-        if t >= until { return .None }
-        let .Some(ev) = p.host.io.next(until - t) else { return .None }
+        let .Some(ev) = p.host.io.next_until(until) else { return .None }
         match move ev {
             .Uploads { id: x, files } if x == id => return .Some(move files)
             .Failed { id: x, .. } if x == id => return .None
@@ -375,9 +374,7 @@ pub fn Page.read_file(mut p: Page, path: str) -> Option<Vec<u8>> {
     p.host.io.send(.ReadFile { id, path: base.own(path) })
     let until = now() + 10_000_000_000
     loop {
-        let t = now()
-        if t >= until { return .None }
-        let .Some(ev) = p.host.io.next(until - t) else { return .None }
+        let .Some(ev) = p.host.io.next_until(until) else { return .None }
         match ev {
             .Done { id: x, bytes } if x == id => return .Some(bytes.clone())
             .Failed { id: x, .. } if x == id => return .None
@@ -683,7 +680,7 @@ pub fn ask_dialog(mut h: Host, kind: str, message: str, fallback: str) -> Dialog
     let answered = false
     let preloads: u64 = 0
     while !answered {
-        let ev = match move h.io.next(3_600_000_000_000) { .Some(e) => move e, .None => break }
+        let ev = match move h.io.next_until(now() + 3_600_000_000_000) { .Some(e) => move e, .None => break }
         match move ev {
             .WsMessage { id, text, bytes } => {
                 if id != net.WIRE { h.backlog.push(.WsMessage { id, text, bytes: move bytes }); continue }
@@ -803,7 +800,7 @@ priv fn hold_window(mut h: Host, window: u32) {
     if !announce_window(mut h, window) { return }
     let preloads: u64 = 0
     loop {
-        let ev = match move h.io.next(3_600_000_000_000) { .Some(e) => move e, .None => break }
+        let ev = match move h.io.next_until(now() + 3_600_000_000_000) { .Some(e) => move e, .None => break }
         match move ev {
             .WsMessage { id, text, bytes } => {
                 if id != net.WIRE { h.backlog.push(.WsMessage { id, text, bytes: move bytes }); continue }
