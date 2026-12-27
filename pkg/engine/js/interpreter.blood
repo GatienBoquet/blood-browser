@@ -700,7 +700,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                             cache_transition(mut rt, c, before, rt.shape_of(o.ix()), k)
                         }
                     }
-                    fill_site(mut rt, c, o)
+                    fill_site(mut rt, c, o, op == GET)
                 }
             }
             CALL | NEW | DIRECT | BARE_CALL | INVOKE => {
