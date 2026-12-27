@@ -1,0 +1,90 @@
+diff --git a/pkg/engine/js/bytecode.blood b/pkg/engine/js/bytecode.blood
+index 2c2f0e4..ea09cad 100644
+--- a/pkg/engine/js/bytecode.blood
++++ b/pkg/engine/js/bytecode.blood
+@@ -440,6 +440,7 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
+     }
+     let ast = rt.units[info.unit].tree.funcs[info.index]
+     keep_facts(mut rt, number, ast)
++    if info.ctor { rt.funcs[number].slots = names_set(b.code, b.sites) }
+     if move again is .Some(undo) { js.parse.forget(mut rt.units[info.unit].tree, move undo) }
+     if ast.simple_params && !ast.is_async && !ast.is_generator && (ast.kind is .Normal | .Arrow | .Method) {
+         rt.funcs[number].leaf = numeric_leaf(b.code, b.values, b.const_base)
+@@ -473,6 +474,35 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
+     release_syntax(mut rt, freed)
+ }
+ 
++/// How many names a function sets on its `this`, at most 120. An instance gets that many slots in its cell,
++/// and never moves its properties to a list, then to a longer one, while the constructor fills it.
++priv fn names_set(code: [u32], sites: [Site]) -> u8 {
++    let keys: [u64; 120] = [0; 120]
++    let n: u64 = 0
++    let i: u64 = 0
++    while i < code.len() {
++        let ins = code[i]
++        let object = (ins >> 16) & 255
++        let site = ins >> 24
++        let wide = ins & 128 != 0
++        if wide {
++            if i + 3 >= code.len() { break }
++            object = code[i + 2]
++            site = code[i + 3]
++        }
++        i += if wide { 4 } else { 1 }
++        if ins & 127 != PUT || object != 2 { continue }
++        let key = sites[site].key.bits
++        let known = false
++        for j in 0..n { if keys[j] == key { known = true; break } }
++        if known { continue }
++        keys[n] = key
++        n += 1
++        if n == 120 { break }
++    }
++    n.to_u8()
++}
++
+ /// What is asked about a function's syntax once it runs.
+ priv fn keep_facts(mut rt: Runtime, number: u32, ast: js.ast.Func) {
+     let unit = rt.funcs[number].unit
+@@ -725,6 +755,12 @@ priv fn place(mut b: Builder, u: Unit, id: u32) -> Place {
+         b.emit(SUPER_BASE, home, 0, 0)
+         return Place { op: SUPER_GET, base, key }
+     }
++    // Nothing assigns to `this`, so its register needs no snapshot.
++    let this = if obj.op is .This && n.op is .Member && n.flags & js.ast.F_OPTIONAL == 0 { local_read(b, u, obj) } else { NIL }
++    if this != NIL {
++        let key = b.site(Value { bits: u.keys[n.b].bits })
++        return Place { op: GET, base: this, key }
++    }
+     expr(mut b, u, n.a, base)
+     if n.flags & js.ast.F_OPTIONAL != 0 {
+         let j = b.jump(JNULL, base)
+diff --git a/pkg/engine/js/call.blood b/pkg/engine/js/call.blood
+index 253d60b..b8f5a50 100644
+--- a/pkg/engine/js/call.blood
++++ b/pkg/engine/js/call.blood
+@@ -16,6 +16,8 @@ pub struct Func {
+     pub self_name: u32 = 0
+     /// Of a field initializer: its value takes the field's name, being a function without one.
+     pub names_value: bool = false
++    /// Names the function sets on `this`: how many properties its instances will have room for.
++    pub slots: u8 = 0
+     /// Name of the captured `this` of a derived constructor, or NIL.
+     pub this_name: u32 = NIL
+ }
+diff --git a/pkg/engine/js/interpreter.blood b/pkg/engine/js/interpreter.blood
+index d719a93..2170f56 100644
+--- a/pkg/engine/js/interpreter.blood
++++ b/pkg/engine/js/interpreter.blood
+@@ -177,7 +177,10 @@ priv fn push_frame(mut rt: Runtime, args: u32, argc: u32, target: Value, dst: u3
+         if !info.ctor { fail rt.type_error("Not a constructor") }
+         let p = rt.get(target, js.sym.PROTOTYPE)?
+         if !p.is_object() { p = default_prototype(mut rt, target, P_OBJECT)? }
+-        this = rt.new_object_with(p, CLASS_OBJECT, 0)
++        // A derived class adds the names of its own constructor to those of the base that makes the object.
++        let names = info.slots.to_u32() + (if target != f && rt.class_of(target) == CLASS_FUNCTION { rt.funcs[rt.hidden(target, 0).ix()].slots.to_u32() } else { 0 })
++        let shape = rt.root_shape(p.ix(), CLASS_OBJECT, 0, std.num.max(4, names))
++        this = Value.object(rt.new_cell(shape))
+     } else if kind is .Arrow {
+         // Lexically resolved this uses the captured binding. The register
+         // fallback in an arrow belongs to the enclosing script or module.

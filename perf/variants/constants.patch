@@ -1,0 +1,63 @@
+diff --git a/pkg/engine/js/bytecode.blood b/pkg/engine/js/bytecode.blood
+index 2c2f0e4..795b861 100644
+--- a/pkg/engine/js/bytecode.blood
++++ b/pkg/engine/js/bytecode.blood
+@@ -880,7 +880,7 @@ priv fn expr(mut b: Builder, u: Unit, id: u32, dst: u32) {
+             // `a + b + c + …` leans to the left, and pages glue thousands of pieces together: from the innermost
+             // outwards, without going deeper for each.
+             let outer = left_spine(u, id, false)
+-            let first = if outer.is_empty() { n } else { u.tree.nodes[u.tree.nodes[outer[outer.len() - 1]].a] }
++            let first = constant_right(u, if outer.is_empty() { n } else { u.tree.nodes[u.tree.nodes[outer[outer.len() - 1]].a] })
+             let lhs = binary_left(mut b, u, first, dst)
+             let rhs = binary_rhs(mut b, u, first.b)
+             b.emit_raw(BIN + (first.flags.to_u32() & 31), dst, lhs, rhs)
+@@ -1777,6 +1777,18 @@ priv fn binary_rhs(mut b: Builder, u: Unit, id: u32) -> u32 {
+     rhs_reg(r)
+ }
+ 
++/// A comparison with its constant on the right, where an instruction can hold it: `null === x` is `x === null`.
++/// Nothing can observe when a constant is evaluated.
++priv fn constant_right(u: Unit, n: js.ast.Node) -> js.ast.Node {
++    let op = n.flags.to_u32() & 31
++    if op < 12 || op > 19 || constant_value(u, n.a).is_empty() || !constant_value(u, n.b).is_empty() { return n }
++    let turned = n
++    turned.a = n.b
++    turned.b = n.a
++    if op >= 16 { turned.flags = n.flags ^ 2 }
++    turned
++}
++
+ priv fn binary_left(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) -> u32 {
+     if simple_rhs(u, n.b) {
+         let r = local_read(b, u, u.tree.nodes[n.a])
+@@ -1818,6 +1830,8 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
+             return
+         }
+         .Binary if op >= 12 && op < (if when { 16 } else { 20 }) => {
++            n = constant_right(u, n)
++            op = n.flags.to_u32() & 31
+             // Only equality has an opposite: with NaN neither `<` nor `>=` holds.
+             let relation = if when { op ^ 1 } else { op }
+             let saved = b.next
+@@ -1846,6 +1860,7 @@ priv fn into_local(mut b: Builder, u: Unit, id: u32, local: u32) -> bool {
+         .Num | .Str | .True | .False | .Null | .Ident | .Function | .Arrow | .Regex | .Call | .New => expr(mut b, u, id, local)
+         .Member | .Index if n.flags & js.ast.F_OPTIONAL == 0 && !(u.tree.nodes[n.a].op is .Super) => expr(mut b, u, id, local)
+         .Binary => {
++            n = constant_right(u, n)
+             let left = b.reg()
+             let lhs = binary_left(mut b, u, n, left)
+             let rhs = binary_rhs(mut b, u, n.b)
+diff --git a/pkg/engine/js/interpreter.blood b/pkg/engine/js/interpreter.blood
+index d719a93..d6ec510 100644
+--- a/pkg/engine/js/interpreter.blood
++++ b/pkg/engine/js/interpreter.blood
+@@ -352,6 +352,9 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
+                     19 => Value.bool(left >= right)
+                     _ => EMPTY
+                 }
++            } else if k >= 14 && k < 16 && (x.bits == y.bits || (x.bits ^ y.bits) >> 48 != 0) {
++                // The same thing, or things of different types.
++                result = Value.bool((x.bits == y.bits) == (k == 14))
+             } else if k >= 12 && k < 16 { result = quick_equal(rt, k, x, y) }
+             if result.is_empty() {
+                 rt.frames[fi].pc = pc

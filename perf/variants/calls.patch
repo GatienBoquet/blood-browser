@@ -1,0 +1,344 @@
+diff --git a/pkg/engine/js/bytecode.blood b/pkg/engine/js/bytecode.blood
+index 2c2f0e4..c4880e2 100644
+--- a/pkg/engine/js/bytecode.blood
++++ b/pkg/engine/js/bytecode.blood
+@@ -459,6 +459,7 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
+             }
+         }
+     }
++    rt.funcs[number].short = rt.funcs[number].leaf != 0 || rt.funcs[number].expression.op != 0 || rt.funcs[number].scalar != 0
+     rt.funcs[number].first_site = b.site_base
+     rt.funcs[number].start = b.origin
+     rt.funcs[number].end = b.here()
+diff --git a/pkg/engine/js/call.blood b/pkg/engine/js/call.blood
+index 253d60b..7791d38 100644
+--- a/pkg/engine/js/call.blood
++++ b/pkg/engine/js/call.blood
+@@ -7,6 +7,12 @@ pub struct Func {
+     pub ctor: bool, pub strict: bool
+     pub kind: js.ast.FuncKind
+     pub generator: bool, pub async_fn: bool
++    /// The realm of its unit.
++    pub realm: u32
++    /// How a call may enter it without `push_frame`: `WAY_*`.
++    pub way: u8
++    /// Has one of the summaries `leaf`, `expression` and `scalar`.
++    pub short: bool = false
+     /// Initial contiguous ARG instructions that frame setup can copy directly.
+     pub prefix: u8 = 0
+     pub leaf: u32 = 0
+@@ -19,6 +25,15 @@ pub struct Func {
+     /// Name of the captured `this` of a derived constructor, or NIL.
+     pub this_name: u32 = NIL
+ }
++/// Constructors, generators and async functions need everything `push_frame` does.
++priv const WAY_FULL: u8 = 0
++/// Takes any receiver as it is, or, being sloppy, only an object.
++priv const WAY_ANY: u8 = 1
++priv const WAY_OBJECT: u8 = 2
++/// Has no receiver of its own.
++priv const WAY_ARROW: u8 = 3
++priv const WAY_MODULE_ARROW: u8 = 4
++
+ pub struct Unit {
+     pub reusable: bool = false
+     pub compiled: u32 = 0
+diff --git a/pkg/engine/js/interpreter.blood b/pkg/engine/js/interpreter.blood
+index d719a93..5b0bf94 100644
+--- a/pkg/engine/js/interpreter.blood
++++ b/pkg/engine/js/interpreter.blood
+@@ -71,7 +71,11 @@ priv fn link_unit(mut rt: Runtime, move tree: js.ast.Program, name0: str) -> u32
+         let f = tree.funcs[i]
+         let ctor = i != 0 && !f.is_async && !f.is_generator && (f.kind is .Normal | .ClassConstructor | .DerivedConstructor)
+         rt.funcs.push(Func {
+-            unit, index: i.to_u32(), start: NIL, end: 0, regs: 0, ctor, strict: f.strict
++            unit, index: i.to_u32(), start: NIL, end: 0, regs: 0, ctor, strict: f.strict, realm: rt.realm
++            way: if f.is_async || f.is_generator { WAY_FULL }
++                else if f.kind is .Arrow { if tree.is_module { WAY_MODULE_ARROW } else { WAY_ARROW } }
++                else if !(f.kind is .Normal | .Method) { WAY_FULL }
++                else if f.strict { WAY_ANY } else { WAY_OBJECT }
+             kind: f.kind, generator: f.is_generator, async_fn: f.is_async
+         })
+     }
+@@ -285,83 +289,126 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
+             pc += 3
+         }
+         let dst = base + a
+-        // A single opcode match for numeric operands. Keeping this here
+-        // matters: Blood 0.0.21 emitted calls even with @inline(always).
+-        if (op >= BIN && op < UN) || op == JFCMP {
+-            let branch = op == JFCMP
+-            let k = if branch { ins >> 24 } else { op - BIN }
+-            let x = rt.stack[if branch { dst } else { base + b }]
+-            if branch && c == NIL {
+-                let equal = if k >= 14 { x.is_null() }
+-                    else { x.is_nullish() || (x.is_object() && (rt.heap[x.ix()] >> 32).to_u8() == CLASS_HOST_ALL) }
+-                if equal == (k & 1 != 0) { pc = b }
+-                continue
+-            }
+-            let y = if c < 128 { rt.stack[base + c] }
+-                else if c < RHS_CONST { Value.int((c - 128).to_i32()) }
+-                else if c < 0x8000_0000 { rt.consts[c & ~RHS_CONST] }
+-                else { rt.stack[base + (c & 0x7FFF_FFFF)] }
+-            let result = EMPTY
+-            if x.is_int() && y.is_int() {
+-                let left = x.as_int()
+-                let right = y.as_int()
+-                result = match k {
+-                    0 | 1 | 2 => {
+-                        let l = left.to_i64()
+-                        let r = right.to_i64()
+-                        let n = if k == 0 { l + r } else if k == 1 { l - r } else { l * r }
+-                        if k == 2 && n == 0 && (left | right) < 0 { Value.double(-0.0) }
+-                        else if n.to_i32().to_i64() == n { Value.int(n.to_i32()) }
+-                        else { Value.double(n.to_f64()) }
+-                    }
+-                    3 => Value.num(left.to_f64() / right.to_f64())
+-                    4 => {
+-                        if right == 0 { NAN }
+-                        else {
+-                            let r = left.to_i64() % right.to_i64()
+-                            if left < 0 && r == 0 { Value.double(-0.0) } else { Value.int(r.to_i32()) }
++        match op {
++            // Every binary operator, `BIN` to `BIN + 21`. Written out here, because Blood 0.0.21 emits calls even
++            // with @inline(always), and as one arm, so that an instruction is told apart only once.
++            2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 => {
++                let k = op - BIN
++                let x = rt.stack[base + b]
++                let y = if c < 128 { rt.stack[base + c] }
++                    else if c < RHS_CONST { Value.int((c - 128).to_i32()) }
++                    else if c < 0x8000_0000 { rt.consts[c & ~RHS_CONST] }
++                    else { rt.stack[base + (c & 0x7FFF_FFFF)] }
++                let result = EMPTY
++                if x.is_int() && y.is_int() {
++                    let left = x.as_int()
++                    let right = y.as_int()
++                    result = match k {
++                        0 | 1 | 2 => {
++                            let l = left.to_i64()
++                            let r = right.to_i64()
++                            let n = if k == 0 { l + r } else if k == 1 { l - r } else { l * r }
++                            if k == 2 && n == 0 && (left | right) < 0 { Value.double(-0.0) }
++                            else if n.to_i32().to_i64() == n { Value.int(n.to_i32()) }
++                            else { Value.double(n.to_f64()) }
++                        }
++                        3 => Value.num(left.to_f64() / right.to_f64())
++                        4 => {
++                            if right == 0 { NAN }
++                            else {
++                                let r = left.to_i64() % right.to_i64()
++                                if left < 0 && r == 0 { Value.double(-0.0) } else { Value.int(r.to_i32()) }
++                            }
+                         }
++                        6 => Value.int((left.to_u32() << (right.to_u32() & 31)).to_i32())
++                        7 => Value.int(left >> (right & 31))
++                        8 => Value.uint((left.to_u32() >> (right.to_u32() & 31)).to_u64())
++                        9 => Value.int(left & right)
++                        10 => Value.int(left | right)
++                        11 => Value.int(left ^ right)
++                        12 | 14 => Value.bool(left == right)
++                        13 | 15 => Value.bool(left != right)
++                        16 => Value.bool(left < right)
++                        17 => Value.bool(left <= right)
++                        18 => Value.bool(left > right)
++                        19 => Value.bool(left >= right)
++                        _ => EMPTY
+                     }
+-                    6 => Value.int((left.to_u32() << (right.to_u32() & 31)).to_i32())
+-                    7 => Value.int(left >> (right & 31))
+-                    8 => Value.uint((left.to_u32() >> (right.to_u32() & 31)).to_u64())
+-                    9 => Value.int(left & right)
+-                    10 => Value.int(left | right)
+-                    11 => Value.int(left ^ right)
+-                    12 | 14 => Value.bool(left == right)
+-                    13 | 15 => Value.bool(left != right)
+-                    16 => Value.bool(left < right)
+-                    17 => Value.bool(left <= right)
+-                    18 => Value.bool(left > right)
+-                    19 => Value.bool(left >= right)
+-                    _ => EMPTY
++                } else if x.is_number() && y.is_number() {
++                    let left = x.as_num()
++                    let right = y.as_num()
++                    result = match k {
++                        0 => Value.num(left + right)
++                        1 => Value.num(left - right)
++                        2 => Value.num(left * right)
++                        3 => Value.num(left / right)
++                        12 | 14 => Value.bool(left == right)
++                        13 | 15 => Value.bool(left != right)
++                        16 => Value.bool(left < right)
++                        17 => Value.bool(left <= right)
++                        18 => Value.bool(left > right)
++                        19 => Value.bool(left >= right)
++                        _ => EMPTY
++                    }
++                } else if k >= 14 && k < 16 && (x.bits == y.bits || (x.bits ^ y.bits) >> 48 != 0) {
++                    // The same thing, or things of different types.
++                    result = Value.bool((x.bits == y.bits) == (k == 14))
++                } else if k >= 12 && k < 16 { result = quick_equal(rt, k, x, y) }
++                if result.is_empty() {
++                    rt.frames[fi].pc = pc
++                    result = binary(mut rt, k, x, y)?
+                 }
+-            } else if x.is_number() && y.is_number() {
+-                let left = x.as_num()
+-                let right = y.as_num()
+-                result = match k {
+-                    0 => Value.num(left + right)
+-                    1 => Value.num(left - right)
+-                    2 => Value.num(left * right)
+-                    3 => Value.num(left / right)
+-                    12 | 14 => Value.bool(left == right)
+-                    13 | 15 => Value.bool(left != right)
+-                    16 => Value.bool(left < right)
+-                    17 => Value.bool(left <= right)
+-                    18 => Value.bool(left > right)
+-                    19 => Value.bool(left >= right)
+-                    _ => EMPTY
++                rt.stack[dst] = result
++            }
++            JFCMP => {
++                // Only comparisons: `==` to `>=`, 12 to 19.
++                let k = ins >> 24
++                let x = rt.stack[dst]
++                if c == NIL {
++                    let equal = if k >= 14 { x.is_null() }
++                        else { x.is_nullish() || (x.is_object() && (rt.heap[x.ix()] >> 32).to_u8() == CLASS_HOST_ALL) }
++                    if equal == (k & 1 != 0) { pc = b }
++                    continue
+                 }
+-            } else if k >= 12 && k < 16 { result = quick_equal(rt, k, x, y) }
+-            if result.is_empty() {
+-                rt.frames[fi].pc = pc
+-                result = binary(mut rt, k, x, y)?
++                let y = if c < 128 { rt.stack[base + c] }
++                    else if c < RHS_CONST { Value.int((c - 128).to_i32()) }
++                    else if c < 0x8000_0000 { rt.consts[c & ~RHS_CONST] }
++                    else { rt.stack[base + (c & 0x7FFF_FFFF)] }
++                let holds = false
++                if x.is_int() && y.is_int() {
++                    let left = x.as_int()
++                    let right = y.as_int()
++                    holds = match k {
++                        12 | 14 => left == right
++                        13 | 15 => left != right
++                        16 => left < right
++                        17 => left <= right
++                        18 => left > right
++                        _ => left >= right
++                    }
++                } else if x.is_number() && y.is_number() {
++                    let left = x.as_num()
++                    let right = y.as_num()
++                    holds = match k {
++                        12 | 14 => left == right
++                        13 | 15 => left != right
++                        16 => left < right
++                        17 => left <= right
++                        18 => left > right
++                        _ => left >= right
++                    }
++                } else if k >= 14 && k < 16 && (x.bits == y.bits || (x.bits ^ y.bits) >> 48 != 0) {
++                    holds = (x.bits == y.bits) == (k == 14)
++                } else {
++                    let v = if k < 16 { quick_equal(rt, k, x, y) } else { EMPTY }
++                    if v.is_empty() {
++                        rt.frames[fi].pc = pc
++                        v = binary(mut rt, k, x, y)?
++                    }
++                    holds = v == TRUE
++                }
++                if !holds { pc = b }
+             }
+-            if !branch { rt.stack[dst] = result }
+-            else if result == FALSE { pc = b }
+-            continue
+-        }
+-        match op {
+             LOOP_LT => {
+                 let x = rt.stack[dst]
+                 if x.is_int() && x.as_int() != 2147483647 {
+@@ -456,7 +503,11 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
+                 }
+             }
+             SCOPED => {
+-                let v = Value { bits: rt.heap[env_slot(rt, scope_out(rt, rt.stack[base + 1], b), c)] }
++                // `env_slot` and `scope_out`, written out: one instruction in seventeen of a React render.
++                let scope = rt.stack[base + 1].bits.to_u32()
++                while b != 0 { scope = rt.heap[scope + 2].to_u32(); b -= 1 }
++                let at = if c < ENV_INLINE { scope + ENV_FIRST + c } else { env_slot(rt, scope, c) }
++                let v = Value { bits: rt.heap[at] }
+                 if v.is_empty() {
+                     rt.frames[fi].pc = pc
+                     fail rt.reference_error("Cannot access before initialization")
+@@ -737,7 +788,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
+                 let kind = if f.is_object() { (rt.heap[f.ix()] >> 32).to_u8() } else { 0 }
+                 if kind == CLASS_FUNCTION {
+                     let n = rt.heap[f.ix() + 2].to_u32()
+-                    if op != NEW && rt.units[rt.funcs[n].unit].realm == rt.realm && (rt.funcs[n].leaf != 0 || rt.funcs[n].expression.op != 0) &&
++                    if op != NEW && rt.funcs[n].short && rt.funcs[n].realm == rt.realm && (rt.funcs[n].leaf != 0 || rt.funcs[n].expression.op != 0) &&
+                         fi < 16383 && rt.top.to_u64() + rt.funcs[n].regs.to_u64() <= rt.max_stack {
+                         let from = (base + b + 2).to_u64()
+                         let v = if rt.funcs[n].leaf != 0 {
+@@ -745,7 +796,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
+                         } else { inline_expr(mut rt, n, f, base + b, c) }
+                         if !v.is_empty() { rt.stack[dst] = v; continue }
+                     }
+-                    if op != NEW && rt.funcs[n].scalar != 0 && rt.units[rt.funcs[n].unit].realm == rt.realm {
++                    if op != NEW && rt.funcs[n].short && rt.funcs[n].scalar != 0 && rt.funcs[n].realm == rt.realm {
+                         let v = scalar_call(mut rt, f, n, base + b + 2, c)?
+                         if !v.is_empty() { rt.stack[dst] = v; continue }
+                     }
+@@ -762,31 +813,37 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
+                     } else {
+                         let top = rt.top
+                         let args = base + b
+-                        // A hot method call with an object receiver needs no
+-                        // boxing, constructor, activation or stack growth.
++                        // A plain call needs no boxing, constructor, activation or stack growth.
+                         // Publish the full frame before running any bytecode.
++                        let way = rt.funcs[n].way
++                        let start = rt.funcs[n].start
++                        let first_site = rt.funcs[n].first_site
++                        let prefix = rt.funcs[n].prefix.to_u32()
+                         let end = top.to_u64() + rt.funcs[n].regs.to_u64()
+-                        if op != NEW && rt.funcs[n].start != NIL && fi < 15999 &&
++                        let this = rt.stack[args + 1]
++                        if op != NEW && way != WAY_FULL && start != NIL && fi < 15999 &&
+                             end <= rt.max_stack && end <= rt.stack.len() &&
+-                            rt.units[rt.funcs[n].unit].realm == rt.realm &&
+-                            !rt.funcs[n].async_fn && !rt.funcs[n].generator &&
+-                            (rt.funcs[n].kind is .Normal | .Method) &&
+-                            (rt.funcs[n].strict || rt.stack[args+1].is_object()) {
+-                            let copied = std.num.min(rt.funcs[n].prefix.to_u32(), c)
++                            rt.funcs[n].realm == rt.realm && (way != WAY_OBJECT || this.is_object()) {
++                            // As in `push_frame`: what an arrow finds here belongs to its script or module.
++                            if way == WAY_ARROW { this = rt.global() } else if way == WAY_MODULE_ARROW { this = UNDEFINED }
++                            let copied = std.num.min(prefix, c)
+                             rt.stack[top] = UNDEFINED
+                             rt.stack[top+1] = Value { bits: rt.heap[f.ix()+3] }
+-                            rt.stack[top+2] = rt.stack[args+1]
++                            rt.stack[top+2] = this
+                             rt.stack[top+3] = f
+                             rt.stack[top+4] = UNDEFINED
+                             for i in 0u32..copied { rt.stack[top+5+i] = rt.stack[args+2+i] }
+                             rt.top = end.to_u32()
+-                            frame = Frame { pc:rt.funcs[n].start+copied, base:top,
+-                                first_site:rt.funcs[n].first_site, func:n, dst, argc:c, args:args+2,
+-                                handler:rt.handlers.len().to_u32(), flags:0, realm:rt.realm, new_target:UNDEFINED }
+-                            rt.frames.push(frame)
++                            let handler = rt.handlers.len().to_u32()
++                            // Made twice on purpose: to copy the one just made, the processor has to wait until its
++                            // small parts have reached memory. That showed in profiles.
++                            rt.frames.push(Frame { pc: start + copied, base: top, first_site, func: n, dst, argc: c, args: args + 2,
++                                handler, flags: 0, realm: rt.realm, new_target: UNDEFINED })
++                            frame = Frame { pc: start + copied, base: top, first_site, func: n, dst, argc: c, args: args + 2,
++                                handler, flags: 0, realm: rt.realm, new_target: UNDEFINED }
+                             fi += 1
+                             base = top
+-                            pc = frame.pc
++                            pc = start + copied
+                             continue
+                         }
+                         push_frame(mut rt, args, c, target, dst)?
