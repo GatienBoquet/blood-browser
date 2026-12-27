@@ -46,7 +46,7 @@ jobs:
         with: { name: blood-browser-new, path: perf/new, run-id: 52072466527, github-token: "${{ github.token }}" }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with: { name: blood-browser-main, path: perf/main, run-id: 52072462225, github-token: "${{ github.token }}" }
-      - run: chmod +x perf/*/blood-browser; NODE_ENV=production node perf/rich.mjs chromium stock main new
+      - run: chmod +x perf/*/blood-browser; NODE_ENV=production node perf/scale.mjs chromium stock main new; node perf/rich.mjs chromium stock main new
   packages:
     if: contains(github.event.head_commit.message, '[test]')
     runs-on: ubuntu-24.04
