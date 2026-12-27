@@ -1,0 +1,29 @@
+name: Slots tests
+on: { push: { branches: ['perf/slots-tests'] } }
+permissions: { contents: read }
+jobs:
+  engine:
+    name: engine (${{ matrix.kind }}, ${{ matrix.copy }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [alone, with the switch table]
+        copy: [1, 2]
+        include:
+          # Without the bounds check the new test should fail as soon as switch tables are there too.
+          - { kind: without the check, copy: 1 }
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - if: matrix.kind != 'alone'
+        run: git config user.name x; git config user.email x@example.test; git merge -q --no-edit origin/constant-switch-table
+      - if: matrix.kind == 'without the check'
+        run: sed -i 's/ || site.to_u64() >= sites.len() { continue }/ { continue }/' pkg/engine/js/bytecode.blood; git diff --stat; git diff --quiet && exit 1 || true
+      - run: packaging/ci/provision-compiler-memory.sh
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation > /dev/null
+          ./install.sh toolchain
+      - run: PATH="$HOME/.blood/bin:$PATH" BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 BLOOD_THREADS=2 BLOOD_JOBS=2 blood test pkg/engine --slowest 10
