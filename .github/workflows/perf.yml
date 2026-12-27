@@ -39,3 +39,28 @@ jobs:
       - run: node tests/smoke/smoke.mjs perf/new/bin/blood-browser --js
         continue-on-error: true
       - run: NODE_ENV=production node perf/bench.mjs chromium stock new
+      - run: node perf/frames.mjs chromium; node perf/frames.mjs stock; node perf/frames.mjs new; node perf/frames.mjs new --frame-rate=240; node perf/frames.mjs new --disable-frame-rate-limit
+        continue-on-error: true
+      - run: |
+          for flag in --frame-rate=240 --disable-frame-rate-limit; do
+            printf '#!/bin/sh\nexec "%s" "$@" %s\n' "$PWD/perf/new/bin/blood-browser" "$flag" > perf/new/fast; chmod +x perf/new/fast
+            echo "## new with $flag"; NEW=$PWD/perf/new/fast NODE_ENV=production node perf/bench.mjs chromium new
+          done
+        continue-on-error: true
+      - run: |
+          cd tests/cdp && PUPPETEER_SKIP_DOWNLOAD=1 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --silent
+          stock=$(ls -d ../../perf/node_modules/@context-dot-dev/*linux*/bin/blood-browser)
+          for b in "$stock" ../../perf/new/bin/blood-browser; do echo "== $b"; timeout 900 node run.mjs --browser "$b" 2>&1 | tail -60 || true; done
+        continue-on-error: true
+  test:
+    if: contains(github.event.head_commit.message, '[build]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - run: packaging/ci/provision-compiler-memory.sh
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation > /dev/null
+          ./install.sh toolchain
+      - run: PATH="$HOME/.blood/bin:$PATH" blood test pkg/engine/web pkg/app
