@@ -466,6 +466,7 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
             }
         }
     }
+    rt.funcs[number].short = rt.funcs[number].leaf != 0 || rt.funcs[number].expression.op != 0 || rt.funcs[number].scalar != 0
     rt.funcs[number].first_site = b.site_base
     rt.funcs[number].start = b.origin
     rt.funcs[number].end = b.here()
