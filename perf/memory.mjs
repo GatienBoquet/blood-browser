@@ -25,7 +25,7 @@ for (let round = 0; round < 5; round++) for (const [kind, bin] of [['main', proc
   const port = 22000 + Math.floor(Math.random() * 9000), p = spawn(bin, ['serve', '--cdp', '--port', String(port)], { stdio: 'ignore' });
   for (;;) { try { await fetch(`http://127.0.0.1:${port}/json/version`); break; } catch { await new Promise((r) => setTimeout(r, 5)); } }
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`), page = await (await browser.newContext()).newPage();
-  await page.goto(`http://127.0.0.1:${server.address().port}/${name}`); await page.waitForSelector('[data-ready=true]');
+  await page.goto(`http://127.0.0.1:${server.address().port}/${name}`); await page.waitForSelector('[data-ready=true]', { state: 'attached' });
   if (name === 'react') for (let i = 0; i < 20; i++) { await page.click('#open'); await page.fill('#mail', 'a@b.c'); await page.click('#save'); await page.waitForSelector('#sent:text("a@b.c")'); }
   await new Promise((r) => setTimeout(r, 1000));
   const big = tree(p.pid).sort((a, b) => b.peak - a.peak)[0];
