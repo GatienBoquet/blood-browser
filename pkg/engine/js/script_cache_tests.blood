@@ -171,7 +171,7 @@ test "a script with another number in it needs no parse, and no other difference
         ("let make=(o)=>o.n+1;make({n:10})", 11, false), ("let make=(o)=>o.n+1;make({n:27})", 28, true)
         ("let make=(o)=>o.n+3;make({n:27})", 30, true), ("let make=(o)=>o.n+1;make({n:42})", 43, false)
         ("let make=(o)=>o.n+1;make({n:07})", 8, false), ("let make=(o)=>o.n+1;make({n:4.})", 5, false)
-        ("let s='a 12 b';s.length+s[2]*100", 107, false), ("let s='a 32 b';s.length+s[2]*100", 307, false)
+        ("let s='a 12 b';s.length+s[2]*100", 106, false), ("let s='a 32 b';s.length+s[2]*100", 306, false)
     ] {
         let rt = page_at("https://a.test/", mut c)?
         let before = rt.host.script_cache.trees.len()
