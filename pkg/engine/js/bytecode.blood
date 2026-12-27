@@ -481,7 +481,11 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
 
 @inline(always)
 @overflow(wrap)
-priv fn case_hash(bits: u64) -> u32 { ((bits ^ (bits >> 32)).to_u32() * 0x9E37_79B1) >> 15 }
+priv fn case_hash(bits: u64) -> u32 {
+    // Mix high bits into small tables and keep the full width for large ones.
+    let h = (bits ^ (bits >> 32)).to_u32() * 0x9E37_79B1
+    h ^ (h >> 15)
+}
 
 /// Pairs for the table of a `SWITCH` with `n` cases: at most half of them are in use.
 priv fn case_slots(n: u32) -> u32 {

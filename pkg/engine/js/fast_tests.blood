@@ -628,3 +628,14 @@ test "switches over constants choose what comparing one by one would" {
         let a='a',n=1.5; [f(a+'b'),f('c'+'d'.slice(0)),f(n+n),f(n*2+1),f(2e9+1e9),f(a+'c')].join()
         """, "1,2,3,4,5,0")?
 }
+
+test "switches with large tables can start probing throughout the table" {
+    // Check the distribution without compiling a script with hundreds of thousands of cases.
+    let size = case_slots(300_000)
+    let regions: u32 = 0
+    for i in 0..128 {
+        let slot = case_hash(Value.int(i.to_i32()).bits) & (size - 1)
+        regions |= 1u32 << (slot / (size / 8))
+    }
+    assert regions == 255
+}
