@@ -253,3 +253,20 @@ test "frames asked for from timers and messages come once a tick and their stamp
     p.wait(.Function("done"), 3000)?
     assert p.evaluate("order.join()")? == "\"timer,frame\""
 }
+
+test "a faster screen changes how often a page draws, not how long an animation takes" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, frame_ns: 4_000_000 })
+    defer p.close()
+    let _ = p.set_content("<!doctype html><div id=a style='position:absolute'>x</div>", "https://example.test/")
+    p.wait(.Load, 2000)?
+    p.execute("""
+        var stamps = [], lefts = [], timer = 0, done = 0, began = performance.now();
+        setTimeout(() => timer = performance.now() - began, 100);
+        a.animate([{ left: 0 }, { left: '300px' }], 200).finished.then(() => { done = performance.now() - began });
+        requestAnimationFrame(function f(t) { stamps.push(t); lefts.push(a.getBoundingClientRect().left); if (!done) requestAnimationFrame(f) });
+        """)?
+    p.wait(.Function("done"), 3000)?
+    assert p.evaluate("[done >= 190, timer >= 99, stamps.every((t, i) => !i || t > stamps[i - 1])].join()")? == "\"true,true,true\""
+    // Every frame shows the animation further on: what compares two of them sees that it moves.
+    assert p.evaluate("lefts.slice(2, 9).every((x, i, all) => !i || x > all[i - 1])")? == "true"
+}

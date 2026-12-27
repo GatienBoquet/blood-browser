@@ -8,6 +8,9 @@ priv fn wants_cdp(args: [str]) -> bool {
     false
 }
 
+/// What `--disable-frame-rate-limit` means here: without any limit a page that always draws would never rest.
+priv const MAX_FRAME_RATE: u64 = 1000
+
 priv fn number_in(name: str, text: str, max: u64) -> u64 fails { ApiError } {
     let n = std.num.parse_u64(text) catch { _ => fail bad("$name needs a whole number, not $text") }
     if n > max { fail bad("$name can be at most $max") }
@@ -63,6 +66,11 @@ priv fn cdp_config(args: [str], secret: str) -> CdpConfig fails { ApiError } {
             "--shared" => c.private_clients = false
             "--allow-private-networks" => private_networks = .Some(true)
             "--process-per-page" => c.process_per_page = true
+            "--frame-rate" => {
+                c.page.frame_rate = number_in(name, value, MAX_FRAME_RATE)?.to_u32()
+                if c.page.frame_rate < 60 { fail bad("--frame-rate can't be below 60") }
+            }
+            "--disable-frame-rate-limit" => c.page.frame_rate = MAX_FRAME_RATE.to_u32()
             "--disable-back-forward-cache" => c.page.history_cache = false
             "--enable-back-forward-cache" => c.page.history_cache = true
             "--site-per-process" => c.page.frame_targets = true
