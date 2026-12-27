@@ -446,6 +446,7 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
     }
     let ast = rt.units[info.unit].tree.funcs[info.index]
     keep_facts(mut rt, number, ast)
+    if info.ctor { rt.funcs[number].slots = names_set(b.code, b.sites) }
     if move again is .Some(undo) { js.parse.forget(mut rt.units[info.unit].tree, move undo) }
     if ast.simple_params && !ast.is_async && !ast.is_generator && (ast.kind is .Normal | .Arrow | .Method) {
         rt.funcs[number].leaf = numeric_leaf(b.code, b.values, b.const_base)
@@ -509,6 +510,37 @@ priv fn hash_cases(mut code: Vec<u32>, values: [Value], first: u32, at: u32, n: 
         code[at + i * 2] = x.0
         code[at + i * 2 + 1] = x.1
     }
+}
+
+/// How many names a function sets on its `this`, at most 120. An instance gets that many slots in its cell,
+/// and never moves its properties to a list, then to a longer one, while the constructor fills it.
+priv fn names_set(code: [u32], sites: [Site]) -> u8 {
+    let keys: [u64; 120] = [0; 120]
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < code.len() {
+        let ins = code[i]
+        let object = (ins >> 16) & 255
+        let site = ins >> 24
+        let wide = ins & 128 != 0
+        if wide {
+            if i + 3 >= code.len() { break }
+            object = code[i + 2]
+            site = code[i + 3]
+        }
+        i += if wide { 4 } else { 1 }
+        // The table behind a switch isn't code.
+        if ins == (RARE | 128 | (SWITCH << 8)) { i += (site.to_u64() + 1) * 2; continue }
+        if ins & 127 != PUT || object != 2 || site.to_u64() >= sites.len() { continue }
+        let key = sites[site].key.bits
+        let known = false
+        for j in 0..n { if keys[j] == key { known = true; break } }
+        if known { continue }
+        keys[n] = key
+        n += 1
+        if n == 120 { break }
+    }
+    n.to_u8()
 }
 
 /// What is asked about a function's syntax once it runs.
@@ -762,6 +794,12 @@ priv fn place(mut b: Builder, u: Unit, id: u32) -> Place {
         if n.op is .Member { b.load(key, u.names[n.b]) } else { expr(mut b, u, n.b, key) }
         b.emit(SUPER_BASE, home, 0, 0)
         return Place { op: SUPER_GET, base, key }
+    }
+    // Nothing assigns to `this`, so its register needs no snapshot.
+    let this = if obj.op is .This && n.op is .Member && n.flags & js.ast.F_OPTIONAL == 0 { local_read(b, u, obj) } else { NIL }
+    if this != NIL {
+        let key = b.site(Value { bits: u.keys[n.b].bits })
+        return Place { op: GET, base: this, key }
     }
     expr(mut b, u, n.a, base)
     if n.flags & js.ast.F_OPTIONAL != 0 {
