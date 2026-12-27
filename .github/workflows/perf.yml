@@ -1,11 +1,11 @@
 name: Perf
-# One change against the same origin/main without it: tests, CDP suite and timings on one machine.
+# The current head of pull request 351: tests, CDP suite and timings.
 on:
   push:
-    branches: ['perf/constructor-room']
+    branches: ['perf/check-351']
 permissions:
   contents: read
-env: { MAIN: 5be02c6983c6550d00ddf0f5f15f11f7e05e67ec, CHANGE: f1f2d514999295c63379caa323f0f28e73d95c16 }
+env: { MAIN: 5e54b625367cabda6da5d828c969f9e53a0e46f7, CHANGE: 49fc75e7201f4beb3987b1d9d9bbe68b941f90ee }
 concurrency:
   group: perf-${{ github.ref }}
   cancel-in-progress: true
@@ -47,6 +47,7 @@ jobs:
     strategy: { fail-fast: false, matrix: { which: [main, new] } }
     steps:
       - uses: actions/checkout@v7
+        with: { ref: 49fc75e7201f4beb3987b1d9d9bbe68b941f90ee }
       - uses: actions/download-artifact@v7
         with: { name: "browser-${{ matrix.which }}", path: bin }
       - run: sudo apt-get update -qq; sudo apt-get install -y -qq fonts-liberation > /dev/null; chmod +x bin/blood-browser; npm ci --prefix tests/cdp
@@ -59,7 +60,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+        with: { ref: 49fc75e7201f4beb3987b1d9d9bbe68b941f90ee }
       - run: packaging/ci/provision-compiler-memory.sh
       - run: sudo apt-get update -qq; sudo apt-get install -y -qq clang lld fonts-liberation > /dev/null; ./install.sh toolchain
       # With four threads the compiler of these tests needs over 20 GB.
-      - run: PATH="$HOME/.blood/bin:$PATH" BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 BLOOD_THREADS=2 BLOOD_JOBS=2 blood test pkg/engine --slowest 10
+      - run: PATH="$HOME/.blood/bin:$PATH" BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 BLOOD_THREADS=2 BLOOD_JOBS=2 blood test pkg/engine apps --slowest 10
