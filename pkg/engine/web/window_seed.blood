@@ -1,10 +1,11 @@
-/// An immutable offline HTML Window for an automation process. Contains
-/// neither a client nor a connected handle. Never replenish it from a page.
+/// An immutable offline HTML Window for an automation process, with the built-in sheet and the index of
+/// installed fonts. Contains neither a client nor a connected handle. Never replenish the Window from a page.
 namespace web
 
 pub linear struct WindowSeed {
     priv ready: Vec<js.Runtime>
     priv ua: css.UaCache
+    priv fonts: Vec<Installed> = []
 }
 
 pub fn WindowSeed.empty() -> WindowSeed {
@@ -63,6 +64,12 @@ pub fn Page.return_sheet(mut p: Page, mut source: WindowSeed) {
     p.host.enter(p.top)
     source.ua = take_sheet(mut p.host)
 }
+
+/// The installed fonts are the machine's and not a page's. The next page has their index once the I/O
+/// thread has found every file and directory as it was; `into_installed` strips what a page added.
+pub fn Page.lend_fonts(mut p: Page, mut source: WindowSeed) { p.host.font.previous = std.mem.take(mut source.fonts) }
+
+pub fn Page.return_fonts(mut p: Page, mut source: WindowSeed) { keep_fonts(mut p.host, mut source.fonts) }
 
 /// The built-in sheet of a document that is about to go. Never one of the page's own sheets.
 priv fn take_sheet(mut h: Host) -> css.UaCache {
