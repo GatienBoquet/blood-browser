@@ -47,7 +47,10 @@ jobs:
       - run: bash perf/setup.sh
       - run: node tests/smoke/smoke.mjs perf/new/bin/blood-browser --js
         continue-on-error: true
-      - run: (cd tests/cdp && npm ci --silent) && node tests/cdp/run.mjs --browser "$PWD/perf/new/bin/blood-browser" --jobs 3 --quiet --timeout 20000 2>&1 | tail -30
+      - run: (cd tests/cdp && npm ci --silent) && node tests/cdp/run.mjs --browser "$PWD/perf/new/bin/blood-browser" --jobs 3 --timeout 20000 2>&1 | tail -30
+        continue-on-error: true
+      # Failed about every second time with the idle frame, until clocks were converted without rounding.
+      - run: for i in $(seq 40); do node tests/cdp/run.mjs --browser "$PWD/perf/new/bin/blood-browser" --lib protocol --filter "navigation timing is present" --timeout 20000 2>&1 | grep -E '^FAIL|^protocol:' | cut -c1-200; done | sort | uniq -c
         continue-on-error: true
       - run: NODE_ENV=production ROUNDS=7 node perf/bench.mjs chromium stock new
       - run: cd perf && NODE_ENV=production BIN="$PWD/new/bin/blood-browser" node rerender.mjs
@@ -88,3 +91,43 @@ jobs:
           time timeout 1800 blood test "pkg/${{ matrix.package }}" --slowest 10
           # A partial restyle against a whole one: the ordinary run takes 8 cases, a hole that review found needed 137.
           if [ "${{ matrix.package }}" = css ]; then timeout 900 blood test pkg/css -k "a partial restyle gives" --seeds 3000; fi
+  suite:
+    if: contains(github.event.head_commit.message, '[262]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: { side: [before, after] }
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - if: matrix.side == 'before'
+        run: git checkout -q ddb5052
+      - run: packaging/ci/provision-compiler-memory.sh
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation python3-yaml > /dev/null
+          ./install.sh toolchain
+      - run: |
+          export PATH="$HOME/.blood/bin:$PATH"
+          sed -i 's/timeout=300, check=True/timeout=1500, check=True/' tests/test262/run.py
+          mkdir -p out
+          time bash tests/test262/full.sh out/262 || true
+          test -s out/262/combined.json
+      - uses: actions/upload-artifact@v7
+        with: { name: "${{ matrix.side }}", path: out/262/combined.json }
+  compare:
+    needs: suite
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v7
+      - run: |
+          python3 - <<'P'
+          import json
+          a, b = (json.load(open(f'{s}/combined.json')) for s in ('before', 'after'))
+          for n, x in (('before', a), ('after', b)): print(n, x['directories']['.'])
+          fa, fb = ({(f[0], f[1]): f[2] for f in x['failures']} for x in (a, b))
+          for title, x, y in (('NEW FAILURES', fb, fa), ('NOW PASSING', fa, fb)):
+              only = sorted(set(x) - set(y)); print(title, len(only))
+              for k in only[:60]: print('  ', *k, x[k][:160].replace('\n', ' '))
+          P

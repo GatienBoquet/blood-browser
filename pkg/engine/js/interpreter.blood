@@ -268,10 +268,6 @@ priv fn unwind_frames(mut rt: Runtime, depth: u64, handler: u64) -> Value fails 
     UNDEFINED
 }
 
-priv const JFCMP_WIDE: u32 = 255
-priv const JF_WIDE: u32 = 154
-priv const JT_WIDE: u32 = 155
-
 /// Register and PC offsets are VM-generated, bounded by the stack and
 /// code buffers; keep indexing checked but don't separately trap on
 /// address arithmetic. JS integer calculations below widen before use.
@@ -285,87 +281,6 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
     loop {
         let ins = rt.code[pc]
         pc += 1
-        // Three quarters of what a React render runs, in the form it mostly has: operands of one byte, but jumps
-        // with whole words (128 is set). What is unusual about one goes on below, where nothing has happened yet.
-        match ins & 255 {
-            MOV => {
-                rt.stack[base + ((ins >> 8) & 255)] = rt.stack[base + ((ins >> 16) & 255)]
-                if ins >> 24 != 0 { rt.stack[base + ((ins >> 8) & 255) + 1] = rt.stack[base + (ins >> 24)] }
-                continue
-            }
-            GET => {
-                let o = rt.stack[base + ((ins >> 16) & 255)]
-                if o.is_object() {
-                    let site = frame.first_site + (ins >> 24)
-                    let offset = rt.sites[site].inline_offset
-                    if offset != 0 && rt.sites[site].shapes[0] == rt.heap[o.ix()].to_u32() {
-                        rt.stack[base + ((ins >> 8) & 255)] = Value { bits: rt.heap[o.ix() + offset] }
-                        continue
-                    }
-                }
-            }
-            PUT => {
-                let o = rt.stack[base + ((ins >> 16) & 255)]
-                if o.is_object() {
-                    let site = frame.first_site + (ins >> 24)
-                    let offset = rt.sites[site].inline_offset
-                    if offset != 0 && rt.sites[site].shapes[0] == rt.heap[o.ix()].to_u32() {
-                        rt.heap[o.ix() + offset] = rt.stack[base + ((ins >> 8) & 255)].bits
-                        continue
-                    }
-                }
-            }
-            SCOPED if ins >> 24 < ENV_INLINE => {
-                let scope = rt.stack[base + 1].bits.to_u32()
-                let levels = (ins >> 16) & 255
-                while levels != 0 { scope = rt.heap[scope + 2].to_u32(); levels -= 1 }
-                let v = Value { bits: rt.heap[scope + ENV_FIRST + (ins >> 24)] }
-                if !v.is_empty() {
-                    rt.stack[base + ((ins >> 8) & 255)] = v
-                    continue
-                }
-            }
-            JFCMP_WIDE => {
-                let at = pc.to_u64()
-                let words = rt.code[at..at + 3]
-                let (left, to, right) = (words[0], words[1], words[2])
-                let k = ins >> 24
-                let x = rt.stack[base + left]
-                if right == NIL {
-                    if k >= 14 {
-                        pc = if x.is_null() == (k & 1 != 0) { to } else { pc + 3 }
-                        continue
-                    }
-                } else if right < 0x8000_0000 {
-                    let y = if right < 128 { rt.stack[base + right] }
-                        else if right < RHS_CONST { Value.int((right - 128).to_i32()) }
-                        else { rt.consts[right & ~RHS_CONST] }
-                    // 5, 6, 9 and 10 test bits: see `bits_test`.
-                    if x.is_int() && y.is_int() && k < 16 {
-                        let holds = if k < 12 { (x.ix() & y.ix() != 0) == (k & 1 != 0) } else { (x.bits == y.bits) == (k & 1 == 0) }
-                        pc = if holds { pc + 3 } else { to }
-                        continue
-                    }
-                    if k >= 14 && k < 16 && !x.is_number() && (x.bits == y.bits || (x.bits ^ y.bits) >> 48 != 0) {
-                        pc = if (x.bits == y.bits) == (k == 14) { pc + 3 } else { to }
-                        continue
-                    }
-                }
-            }
-            JF_WIDE | JT_WIDE => {
-                let at = pc.to_u64()
-                let words = rt.code[at..at + 2]
-                let (tested, to) = (words[0], words[1])
-                let v = rt.stack[base + tested]
-                // Backwards the clock has to be looked at, and strings and doubles need a closer look.
-                if to > pc && (v.is_object() || v.is_int() || v.bits >> 48 == TAG_SPECIAL) && (!v.is_object() || (rt.heap[v.ix()] >> 32).to_u8() != CLASS_HOST_ALL) {
-                    let holds = v.is_object() || v == TRUE || (v.is_int() && v.ix() != 0)
-                    pc = if holds == (ins & 255 == JT_WIDE) { to } else { pc + 3 }
-                    continue
-                }
-            }
-            _ => {}
-        }
         let op = ins & 127
         let a = (ins >> 8) & 255
         let b = (ins >> 16) & 255

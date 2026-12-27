@@ -96,8 +96,9 @@ priv fn frame_slot(h: Host, t: u64) -> u64 {
     let epoch = h.scheduler.epoch
     let tick = t - t.saturating_sub(epoch) % h.o.frame_ns
     if h.view.phase is .Loading || h.scheduler.ticks.lookup(h.at) is .Some(last) && last >= tick { return tick + h.o.frame_ns }
-    // Requests in the document's first tick share a deadline too, but not the time stamp 0: `next_task`.
-    std.num.max(tick, epoch + 1)
+    // A newly navigated child can start partway through a page tick. Its first
+    // callbacks still share a deadline, just after its own performance origin.
+    std.num.max(tick, std.num.max(epoch, performance_epoch(h)) + 1)
 }
 
 /// Queue a callback; the binding allocates the handle and keeps the value alive.
@@ -353,7 +354,10 @@ priv fn next_task(mut p: Page, until: u64) -> u64 {
         // A throttled observer frame can fall between ticks. Keep the
         // next callback on the document's existing refresh grid.
         next_refresh = tick + p.host.o.frame_ns
-        if !p.host.hurry { p.host.scheduler.ticks.insert(a.doc, tick) }
+        // A frame consumes its document's tick in both wall-clock and virtual-time
+        // modes. Otherwise observer work rescheduled while advancing can reuse an
+        // already elapsed tick forever.
+        p.host.scheduler.ticks.insert(a.doc, tick)
         // The first tick is the moment the document began, and many scripts take a time stamp of 0 for none.
         stamp = if p.host.hurry { a.at } else { std.num.max(a.at, if tick <= epoch { edge } else { tick }) }
     }
