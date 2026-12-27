@@ -31,34 +31,36 @@ priv fn Reach.near(a: Reach, x: f32, y: f32) -> bool {
     let dy = 1.0 + y.abs() * 0.000001
     x >= a.l - dx && x <= a.r + dx && y >= a.t - dy && y <= a.b + dy
 }
+/// The box itself and its lines.
+priv fn own_reach(h: Host, p: base.Point, b: u32, mut r: Reach) {
+    let x: view layout.LBox = h.view.tree.boxes[b]
+    r.add(p.x, p.y, p.x + x.w, p.y + x.h)
+    let ox = p.x - x.scroll_x
+    let oy = p.y - x.scroll_y
+    for i in x.lines_from..x.lines_to {
+        let line = h.view.tree.lines[i]
+        for k in line.from..line.to {
+            let f = h.view.tree.frags[k]
+            r.add(ox + f.x, oy + f.y, ox + f.x + f.w, oy + f.y + f.h)
+        }
+    }
+}
 /// Boxes and lines overflow their parents, so only the whole subtree says what can be passed over.
 priv fn reaches(h: Host, at: Vec<base.Point>) -> Vec<Reach> {
     let far: f32 = std.f32.INFINITY
     let out: Vec<Reach> = Vec.filled(at.len(), Reach { l: far, t: far, r: 0.0 - far, b: 0.0 - far })
     let b: u32 = 0
-    loop {
-        let x: view layout.LBox = h.view.tree.boxes[b]
-        out[b].add(at[b].x, at[b].y, at[b].x + x.w, at[b].y + x.h)
-        let ox = at[b].x - x.scroll_x
-        let oy = at[b].y - x.scroll_y
-        for i in x.lines_from..x.lines_to {
-            let line = h.view.tree.lines[i]
-            for k in line.from..line.to {
-                let f = h.view.tree.frags[k]
-                out[b].add(ox + f.x, oy + f.y, ox + f.x + f.w, oy + f.y + f.h)
-            }
-        }
-        if x.first != NO_BOX { b = x.first; continue }
-        // Nothing more in this one: its parent holds it.
-        loop {
-            if b == 0 { return out }
-            let up = h.view.tree.boxes[b].parent
-            if up == NO_BOX { return out }
-            let r = out[b]
-            out[up].add(r.l, r.t, r.r, r.b)
-            if h.view.tree.boxes[b].next != NO_BOX { b = h.view.tree.boxes[b].next; break }
-            b = up
-        }
+    let entered = true
+    while b != NO_BOX {
+        if entered { own_reach(h, at[b], b, mut out[b]) }
+        if entered && h.view.tree.boxes[b].first != NO_BOX { b = h.view.tree.boxes[b].first; continue }
+        let up = h.view.tree.boxes[b].parent
+        if b == 0 || up == NO_BOX { break }
+        let r = out[b]
+        out[up].add(r.l, r.t, r.r, r.b)
+        // Behind its last child a box is done itself.
+        entered = h.view.tree.boxes[b].next != NO_BOX
+        b = if entered { h.view.tree.boxes[b].next } else { up }
     }
     out
 }
