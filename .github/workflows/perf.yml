@@ -88,6 +88,8 @@ jobs:
           export PATH="$HOME/.blood/bin:$PATH"
           # Every minute what the machine is busy with, and an end while it can still say so.
           (while sleep 60; do free -m | awk 'NR > 1 { printf "%s %s MB used, %s free; ", $1, $3, $4 }'; echo; ps -eo rss,etimes,pcpu,args --sort=-rss | sed -n 2,4p | cut -c1-160; done) &
+          # The compiler of the engine's tests needs over 20 GB with four threads: three machines of 16 GB stopped answering.
+          export BLOOD_THREADS=2 BLOOD_JOBS=2
           time timeout 1800 blood test "pkg/${{ matrix.package }}" --slowest 10
           # A partial restyle against a whole one: the ordinary run takes 8 cases, a hole that review found needed 137.
           if [ "${{ matrix.package }}" = css ]; then timeout 900 blood test pkg/css -k "a partial restyle gives" --seeds 3000; fi
@@ -102,7 +104,7 @@ jobs:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
       - if: matrix.side == 'before'
-        run: git checkout -q ddb5052
+        run: git checkout -q 74f8afb
       - run: packaging/ci/provision-compiler-memory.sh
       - run: |
           sudo apt-get update -qq
