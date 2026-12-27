@@ -1216,9 +1216,19 @@ priv fn call_expr(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) {
         array_items(mut b, u, n.b, list)
         b.emit(if n.op is .New { NEW_LIST } else if n.flags & js.ast.F_EVAL != 0 { DIRECT_LIST } else { CALL_LIST }, dst, f, list)
     } else {
+        let before = NIL
         for x in u.tree.list(n.b) {
             let arg = b.reg()
+            // One instruction for two variables next to each other.
+            let from = local_read(b, u, u.tree.nodes[x])
+            if from != NIL && before != NIL && from != 0 && (from | arg) < 256 {
+                let at = b.code.len() - 1
+                b.code[at] |= from << 24
+                before = NIL
+                continue
+            }
             expr(mut b, u, x, arg)
+            before = if from != NIL && (from | arg) < 256 { from } else { NIL }
         }
         b.emit(if n.op is .New { NEW } else if n.flags & js.ast.F_EVAL != 0 { DIRECT } else if bare { BARE_CALL } else { CALL }, dst, f, u.tree.list(n.b).len().to_u32())
     }
@@ -1983,6 +1993,30 @@ priv fn into_local(mut b: Builder, u: Unit, id: u32, local: u32) -> bool {
             b.emit_raw(BIN + (n.flags.to_u32() & 31), local, lhs, rhs)
         }
         .Object => { return record_literal(mut b, u, n.a, local) }
+        .Paren => { return into_local(mut b, u, n.a, local) }
+        .Unary => {
+            let known = constant_value(u, id)
+            if !known.is_empty() { b.load(local, known); return true }
+            // `!` and `typeof` can't throw, so the operand may wait in the variable itself.
+            let flag = n.flags.to_u32() & 7
+            if flag != 2 && !(flag == 4 && !(u.tree.nodes[n.a].op is .Ident)) { return false }
+            let from = local_read(b, u, u.tree.nodes[n.a])
+            if from == NIL {
+                if !into_local(mut b, u, n.a, local) { return false }
+                from = local
+            }
+            b.emit(UN, local, from, flag)
+        }
+        .Cond => {
+            let tmp = b.reg()
+            let other: Vec<u32> = []
+            branch(mut b, u, n.a, tmp, false, mut other)
+            if !into_local(mut b, u, n.b, local) { expr(mut b, u, n.b, tmp); b.emit(MOV, local, tmp, 0) }
+            let end = b.jump(JMP, 0)
+            for j in other { b.patch(j) }
+            if !into_local(mut b, u, n.c, local) { expr(mut b, u, n.c, tmp); b.emit(MOV, local, tmp, 0) }
+            b.patch(end)
+        }
         _ => { return false }
     }
     true

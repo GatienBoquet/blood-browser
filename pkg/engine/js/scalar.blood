@@ -70,7 +70,7 @@ priv fn scalar_copy(mut b: Builder, prefix: u32) -> u32 {
             else if v.is_int() && v.ix() < 256 { y = v.ix() }
             else { return NIL }
         } else if op == MOV {
-            if !scalar_reg(y, b.high) { return NIL }
+            if !scalar_reg(y, b.high) || (z != 0 && (!scalar_reg(z, b.high) || !scalar_reg(a + 1, b.high))) { return NIL }
         } else if op >= BIN && op <= BIN + 11 {
             if op == BIN + 3 || op == BIN + 5 || op == BIN + 8 { return NIL }
             if !scalar_reg(y, b.high) || z > 255 || (z < 128 && !scalar_reg(z, b.high)) { return NIL }
@@ -173,7 +173,7 @@ priv fn scalar_run(code: [u32], args: [Value], stride: u32, limit: u32, deadline
         } else {
             match op {
                 TOP => { slots[a] = Q_FUNCTION }
-                MOV => { slots[a] = slots[base + b] }
+                MOV => { slots[a] = slots[base + b]; if c != 0 { slots[a + 1] = slots[base + c] } }
                 LOAD => { slots[a] = b.to_i64() }
                 JMP => { pc = b }
                 BARE_CALL => {
