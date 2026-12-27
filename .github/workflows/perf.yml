@@ -1,11 +1,11 @@
 name: Perf
-# One change against the same origin/main without it: tests, CDP suite and timings on one machine.
+# The current head of pull request 137: tests, CDP suite and timings.
 on:
   push:
-    branches: ['perf/constructor-room']
+    branches: ['perf/check-137']
 permissions:
   contents: read
-env: { MAIN: 5be02c6983c6550d00ddf0f5f15f11f7e05e67ec, CHANGE: f1f2d514999295c63379caa323f0f28e73d95c16 }
+env: { MAIN: 13b59f1715f2103099a8d691ee93dbfef9a1cfae, CHANGE: 13b59f1715f2103099a8d691ee93dbfef9a1cfae }
 concurrency:
   group: perf-${{ github.ref }}
   cancel-in-progress: true
@@ -13,7 +13,7 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    strategy: { matrix: { which: [main, new] } }
+    strategy: { matrix: { which: [new] } }
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
@@ -26,27 +26,14 @@ jobs:
       - run: export BLOOD_QUERY_V2_COLD=1; time ./install.sh build --prefix "$PWD/built"
       - uses: actions/upload-artifact@v7
         with: { name: "browser-${{ matrix.which }}", path: built/bin/blood-browser }
-  compare:
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-      - run: bash perf/setup.sh
-      - uses: actions/download-artifact@v7
-        with: { path: perf/built, pattern: 'browser-*' }
-      - run: |
-          chmod +x perf/built/*/blood-browser
-          export NODE_ENV=production MAINBIN=$PWD/perf/built/browser-main/blood-browser NEW=$PWD/perf/built/browser-new/blood-browser
-          ROUNDS=9 node perf/bench.mjs chromium main new
-          cd perf; for i in 1 2 3; do BIN=$MAINBIN node rerender.mjs | sed 's/new:/main:/'; BIN=$NEW node rerender.mjs | grep new:; done
   cdp:
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 40
-    strategy: { fail-fast: false, matrix: { which: [main, new] } }
+    strategy: { fail-fast: false, matrix: { which: [new] } }
     steps:
       - uses: actions/checkout@v7
+        with: { ref: 13b59f1715f2103099a8d691ee93dbfef9a1cfae }
       - uses: actions/download-artifact@v7
         with: { name: "browser-${{ matrix.which }}", path: bin }
       - run: sudo apt-get update -qq; sudo apt-get install -y -qq fonts-liberation > /dev/null; chmod +x bin/blood-browser; npm ci --prefix tests/cdp
@@ -59,7 +46,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+        with: { ref: 13b59f1715f2103099a8d691ee93dbfef9a1cfae }
       - run: packaging/ci/provision-compiler-memory.sh
       - run: sudo apt-get update -qq; sudo apt-get install -y -qq clang lld fonts-liberation > /dev/null; ./install.sh toolchain
       # With four threads the compiler of these tests needs over 20 GB.
-      - run: PATH="$HOME/.blood/bin:$PATH" BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 BLOOD_THREADS=2 BLOOD_JOBS=2 blood test pkg/engine --slowest 10
+      - run: PATH="$HOME/.blood/bin:$PATH" BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 BLOOD_THREADS=2 BLOOD_JOBS=2 blood test pkg/net apps --slowest 10
