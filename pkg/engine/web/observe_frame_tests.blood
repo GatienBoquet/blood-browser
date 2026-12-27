@@ -272,3 +272,51 @@ test "a document after a navigation gets its first frame at once and time goes o
     assert std.num.parse_f64(p.evaluate("stamps[0]")?)? >= last
     assert p.evaluate("stamps.every((t, i) => !i || t > stamps[i - 1])")? == "true"
 }
+
+test "advancing observer frames consume their tick before the next resize" {
+    let p = input_page("<div id=x style='width:10px;height:10px'></div>")?
+    defer p.close()
+    p.execute("""
+        var frames = 0, due = false;
+        new ResizeObserver(() => {
+            if (++frames < 100) x.style.width = (10 + frames) + 'px'
+        }).observe(document.getElementById('x'));
+        setTimeout(() => due = true, 120)
+        """)?
+    p.wait(.Advance(200), 2000)?
+    assert p.evaluate("due && frames > 1 && frames < 100")? == "true"
+    let last = p.host.scheduler.ticks.get(p.host.at)?
+    assert frame_slot(p.host, last + 1) == last + FRAME_NS
+}
+
+test "an idle frame after child navigation cannot predate the child clock" {
+    let p = input_page("<iframe id=f srcdoc='<body>one'></iframe>")?
+    defer p.close()
+    let _ = p.evaluate("f.srcdoc = '<body onload=\"requestAnimationFrame(t=>parent.stamp=t)\">two'; 1")?
+    p.wait(.Function("typeof stamp === 'number'"), 2000)?
+    assert p.evaluate("stamp >= 0")? == "true"
+    let child = p.host.view.frames.get(p.host.doc.find(p.host.doc.root, base.atom.IFRAME).ix)?
+    p.host.enter(child)
+    // Put the child origin 3 ms into an unused tick, independent of test runner speed.
+    let origin = p.host.scheduler.epoch + 10 * FRAME_NS + 3_000_000
+    p.host.platform.realm.epoch = origin
+    let _ = p.host.scheduler.ticks.remove(child)
+    let due = frame_slot(p.host, origin + 1_000_000)
+    assert due > origin && due <= origin + 1_000_000
+    assert due == frame_slot(p.host, origin + 2_000_000)
+    p.host.enter(0)
+}
+
+test "retired child frame ticks do not accumulate across navigations" {
+    let p = input_page("<iframe id=f srcdoc='<body>one'></iframe>")?
+    defer p.close()
+    for i in 0..3 {
+        let node = p.host.doc.find(p.host.doc.root, base.atom.IFRAME)
+        let old = p.host.view.frames.get(node.ix)?
+        p.host.scheduler.ticks.insert(old, now())
+        let _ = p.evaluate("f.srcdoc = '<p>$i'; 1")?
+        p.wait(.Load, 2000)?
+        assert p.host.view.frames.get(node.ix)? != old
+        assert p.host.scheduler.ticks.lookup(old) is .None
+    }
+}
