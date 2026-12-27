@@ -26,6 +26,9 @@ const base = `http://127.0.0.1:${server.address().port}`;
 
 const stock = readdirSync(join(here, 'node_modules/@context-dot-dev')).find((n) => /linux/.test(n));
 const program = { stock: join(here, 'node_modules/@context-dot-dev', stock, 'bin/blood-browser'), new: process.env.NEW ?? join(here, 'new/bin/blood-browser') };
+// "option" is the program "new" with more arguments: OPTION_ARGS='--some-switch' node perf/bench.mjs chromium stock new option
+program.option = program.new;
+const more = { option: (process.env.OPTION_ARGS ?? '').split(' ').filter(Boolean) };
 const kinds = process.argv.slice(2);
 const rounds = Number(process.env.ROUNDS ?? 5), loops = Number(process.env.LOOPS ?? 20);
 
@@ -43,7 +46,7 @@ async function open(kind) {
     return { browser, pid, close: () => {} };
   }
   const port = 20000 + Math.floor(Math.random() * 20000);
-  const p = spawn(program[kind], ['serve', '--cdp', '--port', String(port)], { stdio: 'ignore' });
+  const p = spawn(program[kind], ['serve', '--cdp', '--port', String(port), ...more[kind] ?? []], { stdio: 'ignore' });
   for (let i = 0; ; i++) { try { await fetch(`http://127.0.0.1:${port}/json/version`); break; } catch (e) { if (i > 2000) throw e; await new Promise((r) => setTimeout(r, 2)); } }
   return { browser: await chromium.connectOverCDP(`http://127.0.0.1:${port}`), pid: p.pid, close: () => p.kill() };
 }
