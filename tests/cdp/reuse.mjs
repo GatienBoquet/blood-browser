@@ -184,6 +184,26 @@ async function alternate(c,kids) {
   console.log('Alternating two live contexts on one PID: passed');
 }
 
+// Neither an answer nobody waits for any more nor memory that the page has freed costs the process.
+async function again(c,kids) {
+  let pid;
+  for(const [what,leave] of [['an answer on its way',p=>{
+    void p.evalJs("window.secret='late';document.title='late';for(let t=performance.now();performance.now()-t<3;);'late'.repeat(5000)").catch(()=>{});
+  }],['freed memory',p=>p.evalJs('window.heap=Array.from({length:200000},(_,i)=>({i,a:[i,i+1]}));heap.length')]]) {
+    for(let turn=0;turn<4;turn++) {
+      const p=await open(c);
+      pid??=kids()[0];
+      assert.deepEqual(kids(),[pid],`${what}, turn ${turn}`);
+      assert.deepEqual(await p.evalJs('[typeof secret,typeof heap,document.title]'),['undefined','undefined','new']);
+      await leave(p);
+      await p.close();
+      await idle(pid);
+      await delay(30);
+    }
+  }
+  console.log('late answers and freed memory passed');
+}
+
 async function retire(c,kids) {
   for(const action of ['error','exception','timeout','hang','crash','memory']){
     const p=await open(c);
@@ -204,6 +224,7 @@ async function retire(c,kids) {
 try {
   await browser([],isolation);
   await browser([],alternate);
+  await browser([],again);
   await browser([],retire);
   await browser(['--process-per-page'],async(c,kids)=>{
     const p=await open(c);
