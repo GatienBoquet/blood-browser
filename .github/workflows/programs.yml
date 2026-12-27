@@ -80,7 +80,7 @@ jobs:
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
             sudo apt-get update -qq
-            sudo apt-get install -y -qq clang lld fonts-liberation binutils >/dev/null
+            sudo apt-get install -y -qq clang lld llvm fonts-liberation binutils >/dev/null
             echo "BLOOD_SYSROOT=$(packaging/glibc/sysroot.sh "${SYSTEM#linux-}" "$RUNNER_TEMP/sysroot")" >>"$GITHUB_ENV"
             echo "BLOOD_CC=$PWD/packaging/glibc/clang" >>"$GITHUB_ENV"
           fi
@@ -90,7 +90,14 @@ jobs:
         timeout-minutes: 50
         run: |
           export PATH="$HOME/.blood/bin:$PATH"
-          time ./install.sh build --prefix "$RUNNER_TEMP/stage"
+          if [[ "$SYSTEM" == linux-x64 ]]; then
+            # Two builds with training in between, 20 minutes on four cores: bench/pgo/README.md.
+            ./install.sh toolchain
+            mkdir -p "$RUNNER_TEMP/stage/bin"
+            time BUILD_LIMIT=1500 bench/pgo/build.sh "$RUNNER_TEMP/stage/bin/blood-browser"
+          else
+            time ./install.sh build --prefix "$RUNNER_TEMP/stage"
+          fi
           echo "PROGRAM=$RUNNER_TEMP/stage/bin/blood-browser" >>"$GITHUB_ENV"
       - name: Ad-hoc signature (macOS)
         # Apple silicon runs only signed code; the linker's own signature is replaced by one with a stable identifier.
