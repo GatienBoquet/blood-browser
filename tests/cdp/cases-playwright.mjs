@@ -1,5 +1,6 @@
 // Scripts as a Playwright user writes them: see cases-puppeteer.mjs.
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 export const cases = [];
 const t = (name, fn, opts = {}) => cases.push({ name, fn, ...opts });
 const size = b => [b.readUInt32BE(16), b.readUInt32BE(20)];
@@ -32,6 +33,7 @@ t('reload, back and forward', async ({ page, base, eq }) => { await page.goto(ba
 t('clicking a link', async ({ page, base, eq }) => { await page.goto(base + '/'); await page.click('#next'); await page.waitForURL('**/second'); eq(await page.title(), 'Second'); });
 t('a fragment link', async ({ page, base, eq }) => { await page.goto(base + '/history'); await page.click('#hash'); eq(page.url(), base + '/history#part'); });
 t('waitForURL with pushState', async ({ page, base, eq }) => { await page.goto(base + '/history'); await page.click('#push'); await page.waitForURL('**/pushed'); eq(await page.evaluate(() => history.state), { n: 1 }); });
+t('navigate is heard after an isolated world ran', async ({ page, base, eq }) => { await page.goto(base + '/'); await page.evaluate(() => { window.log = []; history.pushState(1, '', '/pushed'); navigation.addEventListener('navigate', e => log.push(e.navigationType)); }); eq(await page.locator('body').count(), 1); await page.goBack(); await page.waitForFunction(() => log.length > 0, null, { timeout: 2000 }).catch(() => {}); eq(await page.evaluate(() => log), ['traverse']); });
 t('waitForLoadState', async ({ page, base, eq }) => { await page.goto(base + '/assets', { waitUntil: 'commit' }); await page.waitForLoadState('load'); eq(await page.evaluate(() => document.readyState), 'complete'); });
 t('addInitScript', async ({ page, context, base, eq }) => { await context.addInitScript(() => { window.a = 1; }); await page.addInitScript(b => { window.b = b; }, 2); await page.goto(base + '/'); eq(await page.evaluate(() => [window.a, window.b]), [1, 2]); });
 t('setContent and content', async ({ page, eq, ok }) => { await page.setContent('<h1>one</h1>'); eq(await page.textContent('h1'), 'one'); ok((await page.content()).includes('<h1>one</h1>')); await page.setContent('<h2>two</h2>'); eq(await page.textContent('h2'), 'two'); });
@@ -81,6 +83,23 @@ t('keyboard insertText', async ({ page, base, eq }) => { await page.goto(base + 
 t('check, uncheck and radio', async ({ page, base, eq }) => { await page.goto(base + '/form'); await page.check('#agree'); eq(await page.isChecked('#agree'), true); await page.uncheck('#agree'); eq(await page.isChecked('#agree'), false); await page.getByLabel('Blue').check(); eq(await page.isChecked('#blue'), true); });
 t('selectOption', async ({ page, base, eq }) => { await page.goto(base + '/form'); eq(await page.selectOption('#size', 'm'), ['m']); eq(await page.selectOption('#size', { label: 'Large' }), ['l']); eq(await page.selectOption('#many', ['one', 'two']), ['one', 'two']); });
 t('hover', async ({ page, eq }) => { await page.setContent('<style>#a:hover{color:rgb(9,9,9)}</style><button id=a>x</button>'); await page.hover('#a'); eq(await page.$eval('#a', e => getComputedStyle(e).color), 'rgb(9, 9, 9)'); });
+t('hover tracks the emulated viewport across resizes and frames', async ({ page, eq }) => {
+  await page.setViewportSize({ width: 1800, height: 1000 });
+  await page.setContent('<!doctype html><div style="position:fixed;inset:0"></div><iframe style="position:absolute;left:1500px;top:800px" srcdoc="<button>test</button>"></iframe>');
+  const over = () => page.locator('div').evaluate(e => e.matches(':hover'));
+  for (const [x, y] of [[1280, 100], [100, 720], [1799, 999]]) {
+    await page.mouse.move(x, y);
+    eq(await over(), true);
+  }
+  const button = page.frameLocator('iframe').locator('button');
+  await button.hover();
+  eq(await button.evaluate(e => e.matches(':hover')), true);
+  await page.setViewportSize({ width: 640, height: 400 });
+  await page.mouse.move(639, 399);
+  eq(await over(), true);
+  await page.mouse.move(640, 399);
+  eq(await over(), false);
+});
 t('drag with the mouse', async ({ page, base, eq }) => { await page.goto(base + '/mouse'); await page.mouse.move(10, 10); await page.mouse.down(); await page.mouse.move(60, 70); await page.mouse.up(); eq(await page.evaluate(() => log.filter(l => /mouse(down|up)/.test(l))), ['mousedown@10,10/0', 'mouseup@60,70/0']); });
 t('mouse wheel', async ({ page, base, ok }) => { await page.goto(base + '/tall'); await page.mouse.move(50, 50); await page.mouse.wheel(0, 200); await page.waitForFunction(() => scrollY >= 200); ok(true); });
 t('submit a form', async ({ page, base, ok }) => { await page.goto(base + '/form'); await page.fill('#name', 'Z'); await page.selectOption('#size', 'l'); await page.click('#go'); await page.waitForURL('**/submit**'); ok(page.url().includes('name=Z') && page.url().includes('size=l'), page.url()); });
@@ -175,7 +194,20 @@ t('javaScriptEnabled: false', async ({ browser, base, eq }) => { const c = await
 t('httpCredentials', async ({ browser, base, eq }) => { const c = await browser.newContext({ httpCredentials: { username: 'user', password: 'pass' } }); const p = await c.newPage(); eq((await p.goto(base + '/auth')).status(), 200); await c.close(); });
 t('offline', async ({ page, context, base, ok }) => { await context.setOffline(true); const e = await page.goto(base + '/').catch(e => e); ok(/ERR_INTERNET_DISCONNECTED/.test(e.message), e.message); await context.setOffline(false); ok((await page.goto(base + '/')).ok()); });
 t('cookies', async ({ page, context, base, eq, ok }) => { await context.addCookies([{ name: 'k', value: 'v', url: base }]); await page.goto(base + '/headers'); ok((await page.textContent('#h')).includes('k=v')); await page.goto(base + '/set-cookie'); eq((await context.cookies()).map(c => c.name).sort(), ['a', 'k', 'secret']); eq((await context.cookies(base)).find(c => c.name === 'secret').httpOnly, true); await context.clearCookies(); eq(await context.cookies(), []); });
+t('a changed cookie is heard after an isolated world ran', async ({ page, context, base, eq }) => { await page.goto(base + '/'); await page.evaluate(() => { window.log = []; cookieStore.addEventListener('change', e => log.push(...e.changed.map(c => '+' + c.name), ...e.deleted.map(c => '-' + c.name))); }); eq(await page.locator('body').count(), 1); await context.addCookies([{ name: 'k', value: 'v', url: base }]); await page.waitForFunction(() => log.length > 0, null, { timeout: 2000 }).catch(() => {}); eq(await page.locator('body').count(), 1); await context.addCookies([{ name: 'k', value: 'v', url: base, expires: 1 }]); await page.waitForFunction(() => log.length > 1, null, { timeout: 2000 }).catch(() => {}); eq(await page.evaluate(() => log), ['+k', '-k']); });
 t('storageState', async ({ browser, page, context, base, eq }) => { await page.goto(base + '/set-cookie'); await page.evaluate(() => localStorage.setItem('x', 'y')); const s = await context.storageState(); eq(s.cookies.length, 2); eq(s.origins[0].localStorage, [{ name: 'x', value: 'y' }]); const c = await browser.newContext({ storageState: s }); const p = await c.newPage(); await p.goto(base + '/'); eq(await p.evaluate(() => localStorage.getItem('x')), 'y'); await c.close(); });
+t('files and cookies are read while routed requests redirect and preflight', async ({ page, context, base, eq }) => { await context.addCookies([{ name: 'k', value: 'v', url: base }]); await page.goto(base + '/'); await page.route('**/never', r => r.abort()); const other = base.includes('127.0.0.1') ? base.replace('127.0.0.1', 'localhost') : base.replace('localhost', '127.0.0.1'); await page.evaluate(other => { document.body.innerHTML = '<input type=file>'; window.sizes = []; window.empty = 0; document.querySelector('input').onchange = e => { if (e.target.files.length) sizes.push(e.target.files[0].size); }; const go = () => fetch('/redirect2').catch(() => {}).then(() => fetch(other + '/api/echo', { headers: { 'x-a': '1' } })).catch(() => {}).then(go); for (let i = 0; i < 6; i++) go(); setInterval(() => { if (!document.cookie.includes('k=v')) empty++; }, 1); }, other); const file = fileURLToPath(import.meta.url), size = fs.statSync(file).size; for (let i = 0; i < 60; i++) { await page.setInputFiles('input', file); await page.setInputFiles('input', []); } eq(await page.evaluate(() => ({ wrong: sizes.filter(n => n === 0).length, count: sizes.length, last: sizes.at(-1), empty })), { wrong: 0, count: 60, last: size, empty: 0 }); });
+t('cookies from fetch and XMLHttpRequest reach the context', async ({ context, page, base, eq, ok }) => {
+  const other = await context.newPage(); await page.goto(base + '/');
+  eq(await page.evaluate(() => fetch('/set-cookie-redirect', { redirect: 'error' }).then(() => 'ok', () => 'failed')), 'failed');
+  eq((await context.cookies()).map(c => c.name), ['moved'], 'a refused redirect');
+  for (const how of ['fetch', 'xhr']) for (const [path, names] of [['/set-cookie', ['a', 'secret']], ['/set-cookie-redirect', ['moved']]]) {
+    await context.clearCookies();
+    await page.evaluate(([how, path]) => how === 'fetch' ? fetch(path).then(r => r.text()) : new Promise(done => { const x = new XMLHttpRequest(); x.onload = done; x.open('GET', path); x.send(); }), [how, path]);
+    eq((await context.storageState()).cookies.map(c => c.name).sort(), names, how + ' ' + path);
+    await other.goto(base + '/headers'); ok((await other.textContent('#h')).includes(names[0] + '=1'), how + ' ' + path);
+  }
+});
 t('several contexts and pages', async ({ browser, context, page, base, eq }) => { const c = await browser.newContext(); const p = await c.newPage(); await Promise.all([page.goto(base + '/'), p.goto(base + '/second')]); eq([await page.title(), await p.title()], ['Home', 'Second']); const q = await context.newPage(); eq(context.pages().length, 2); await q.close(); eq(context.pages().length, 1); await c.close(); });
 t('localStorage is shared in a context', async ({ page, context, base, eq }) => { await page.goto(base + '/'); await page.evaluate(() => localStorage.setItem('s', '1')); const p = await context.newPage(); await p.goto(base + '/second'); eq(await p.evaluate(() => localStorage.getItem('s')), '1'); });
 t('a request through the context', async ({ context, page, base, eq }) => { await page.goto(base + '/set-cookie'); const r = await context.request.get(base + '/api/echo'); eq((await r.json()).headers.cookie.includes('a=1'), true); });
@@ -184,6 +216,8 @@ t('a request through the context', async ({ context, page, base, eq }) => { awai
 t('console', async ({ page, eq }) => { const got = []; page.on('console', m => got.push([m.type(), m.text()])); await page.evaluate(() => { console.log('a', 1, { b: 2 }); console.error('x'); console.info('i'); }); while (got.length < 3) await new Promise(r => setTimeout(r, 5)); eq(got, [['log', 'a 1 {b: 2}'], ['error', 'x'], ['info', 'i']]); });
 t('pageerror', async ({ page, base, eq }) => { const [e] = await Promise.all([page.waitForEvent('pageerror'), page.goto(base + '/throws')]); eq([e.name, e.message], ['Error', 'page broke']); });
 t('dialogs', async ({ page, base, eq }) => { await page.goto(base + '/dialogs'); page.once('dialog', d => d.accept()); await page.click('#c'); eq(await page.evaluate(() => window.r), true); page.once('dialog', d => { eq(d.defaultValue(), 'anon'); d.accept('Jo'); }); await page.click('#p'); eq(await page.evaluate(() => window.r), 'Jo'); });
+t('a dialog waits for its answer while a request redirects or preflights', async ({ page, base, eq }) => { await page.goto(base + '/'); page.on('dialog', async d => { await new Promise(r => setTimeout(r, 200)); await d.accept().catch(() => {}); }); const other = base.includes('127.0.0.1') ? base.replace('127.0.0.1', 'localhost') : base.replace('localhost', '127.0.0.1'); eq(await page.evaluate(other => { fetch(other + '/api/echo', { headers: { 'x-a': '1' } }).catch(() => {}); fetch('/redirect2').catch(() => {}); return confirm('sure?'); }, other), true); });
+t('window.open waits for init scripts while a request redirects or preflights', async ({ page, context, base, eq }) => { await context.addInitScript(() => { window.ready = 1; }); await page.goto(base + '/'); const other = base.includes('127.0.0.1') ? base.replace('127.0.0.1', 'localhost') : base.replace('localhost', '127.0.0.1'); const got = []; for (let i = 0; i < 10; i++) got.push(await page.evaluate(other => { fetch(other + '/api/echo', { headers: { 'x-a': '1' } }).catch(() => {}); fetch('/redirect2').catch(() => {}); const w = window.open(''), ready = w.ready; w.close(); return ready; }, other)); eq(got, Array(10).fill(1)); });
 t('dialogs are dismissed without a listener', async ({ page, base, eq }) => { await page.goto(base + '/dialogs'); await page.click('#c'); eq(await page.evaluate(() => window.r), false); });
 t('exposeFunction and exposeBinding', async ({ page, context, base, eq }) => { await page.exposeFunction('add', (a, b) => a + b); await context.exposeBinding('where', s => s.page.url()); await page.goto(base + '/'); eq(await page.evaluate(() => add(2, 3)), 5); eq(await page.evaluate(() => where()), base + '/'); });
 t('popup', async ({ page, base, eq }) => { await page.goto(base + '/popup'); const [p] = await Promise.all([page.waitForEvent('popup'), page.click('#open')]); await p.waitForLoadState(); eq(await p.title(), 'Second'); });
@@ -209,6 +243,25 @@ t('download by attribute and saveAs', async ({ page, base, eq }) => { await page
 t('download a blob', async ({ page, base, eq }) => { await page.goto(base + '/downloads'); const [d] = await Promise.all([page.waitForEvent('download'), page.click('#blob')]); eq(d.suggestedFilename(), 'made.txt'); eq(fs.readFileSync(await d.path(), 'utf8'), 'made here'); });
 t('a POST form', async ({ page, base, eq }) => { await page.goto(base + '/post'); await page.click('#go'); await page.waitForURL('**/api/echo'); eq(JSON.parse(await page.textContent('body')).body, 'field=a+b%26c&t=x'); });
 t('fill and type in contenteditable', async ({ page, base, eq }) => { await page.goto(base + '/edit'); await page.fill('#e', 'filled'); eq(await page.textContent('#e'), 'filled'); await page.locator('#e').press('End'); await page.locator('#e').pressSequentially('!'); eq(await page.textContent('#e'), 'filled!'); });
+t('triple-click a flex item inside an editable link', async ({ page, eq }) => {
+  await page.setContent('<!doctype html><div contenteditable id="editor"><span id="left">Start </span><a id="link" href="#" style="display:inline-flex"><span id="label">Red door</span></a><span id="right"> end</span></div>');
+  await page.evaluate(() => {
+    document.onclick = e => e.preventDefault();
+    document.onbeforeinput = e => {
+      e.preventDefault();
+      const [r] = e.getTargetRanges();
+      window.result = [document.activeElement.id, r.startContainer.parentNode.id, r.startOffset, r.endContainer.nodeName, r.endContainer.id || r.endContainer.parentNode.id, r.endOffset];
+    };
+  });
+  await page.locator('#label').click({ clickCount: 3 });
+  await page.keyboard.press('x');
+  eq(await page.evaluate(() => window.result), ['editor', 'label', 0, 'SPAN', 'right', 0]);
+  // Bare text is still part of the surrounding paragraph.
+  await page.locator('#link').evaluate(el => { el.textContent = 'Red door'; window.result = null; });
+  await page.locator('#link').click({ clickCount: 3 });
+  await page.keyboard.press('y');
+  eq(await page.evaluate(() => window.result), ['editor', 'left', 0, '#text', 'right', 4]);
+});
 t('file chooser', async ({ page, base, eq }) => { fs.writeFileSync('/tmp/cdp-choose2.txt', 'chosen'); await page.goto(base + '/form'); const [c] = await Promise.all([page.waitForEvent('filechooser'), page.click('#file')]); await c.setFiles('/tmp/cdp-choose2.txt'); eq(await page.$eval('#file', e => e.files[0].name), 'cdp-choose2.txt'); });
 t('dragTo', async ({ page, base, eq }) => { await page.goto(base + '/drag'); await page.locator('#src').dragTo(page.locator('#dst')); eq(await page.textContent('#dst'), 'cargo'); });
 t('a cross-origin frame', async ({ page, base, eq }) => { await page.goto(base + '/cross'); const f = page.frameLocator('#far'); await f.locator('button').click(); eq(await f.locator('body').getAttribute('data-hit'), '1'); });
@@ -329,3 +382,36 @@ t('Content Security Policy: scripts, eval, styles, requests, sockets, and the ev
   eq([...new Set(await page.evaluate(() => told))].sort(), ['connect-src url', 'script-src eval', 'script-src-elem inline', 'style-src-attr inline']);
 });
 t('bypassCSP', async ({ browser, base, eq }) => { const c = await browser.newContext({ bypassCSP: true }); const p = await c.newPage(); await p.goto(base + '/csp'); eq(await p.evaluate(() => [window.a, getComputedStyle(document.querySelector('p')).color]), [1, 'rgb(255, 0, 0)']); await c.close(); });
+t('click preserves a focus handler text selection', async ({ page, eq }) => {
+  await page.setContent('<input id=i value=12 onfocus="this.select()">');
+  await page.click('#i');
+  eq(await page.evaluate(() => [i.selectionStart, i.selectionEnd]), [0, 2]);
+  await page.keyboard.type('7');
+  eq(await page.inputValue('#i'), '7');
+});
+t('focus selection is a drag anchor and explicit identical ranges count', async ({ page, eq }) => {
+  await page.setContent('<input id=i value=abcdef onfocus="this.setSelectionRange(0, 2)">');
+  const box = await page.locator('#i').boundingBox();
+  await page.mouse.move(box.x + 5, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 5, box.y + box.height / 2);
+  await page.mouse.up();
+  eq(await page.evaluate(() => [i.selectionStart, i.selectionEnd]), [0, 6]);
+  await page.setContent('<input id=i value=abcdef onfocus="this.setSelectionRange(2, 5)">');
+  const left = await page.locator('#i').boundingBox();
+  await page.mouse.move(left.x + left.width * 0.58, left.y + left.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(left.x + left.width * 0.08, left.y + left.height / 2);
+  await page.mouse.up();
+  eq(await page.evaluate(() => [i.selectionStart, i.selectionEnd]), [1, 5]);
+  await page.setContent('<button id=b>blur</button><input id=i value=12 onfocus="this.select()">');
+  await page.click('#i'); await page.click('#b'); await page.click('#i');
+  eq(await page.evaluate(() => [i.selectionStart, i.selectionEnd]), [0, 2]);
+});
+t('focus select preserves email and number input actions', async ({ page, eq }) => {
+  await page.setContent('<input id=e type=email value=a@b.c onfocus="this.select()"><input id=n type=number value=12 onfocus="this.select()">');
+  await page.click('#e'); await page.keyboard.type('z');
+  eq(await page.inputValue('#e'), 'z');
+  await page.click('#n'); await page.keyboard.type('7');
+  eq(await page.inputValue('#n'), '7');
+});
