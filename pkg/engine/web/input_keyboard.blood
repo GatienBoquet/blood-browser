@@ -269,7 +269,9 @@ priv fn rich_key(mut rt: js.Runtime, n: base.NodeId, k: KeyStroke) {
     let kind = edit_kind(k, true)
     if kind == "" { return }
     let data: Option<str> = if kind == "insertText" { .Some(k.key.clone()) } else { .None }
-    if edit_notify(mut rt, n, kind, data, true) { let _ = edit_apply(mut rt, n, kind, data) }
+    if !edit_notify(mut rt, n, kind, data, true) || !connected(rt.host.doc, n) { return }
+    if data is .Some(piece) { if !text_input(mut rt, n, piece) { return } }
+    let _ = edit_apply(mut rt, n, kind, data)
 }
 
 /// Arrow keys on controls that aren't text: another option, another radio button, a step of a range.
@@ -320,9 +322,14 @@ priv fn edit_value(rt: js.Runtime, n: base.NodeId) -> str {
 priv fn edit_notify(mut rt: js.Runtime, n: base.NodeId, kind: str, data: Option<str>, before: bool) -> bool {
     let flags = EventInit { bubbles: true, composed: true, cancelable: before }
     let init = InputEventInit { base: UIEventInit { base: move flags, r#view: WINDOW }, input_type: base.own(kind), data: data.clone() }
+    if before { init.target_ranges = edit_target_ranges(mut rt, n, kind) }
+    let has_ranges = !init.target_ranges.is_empty()
     let h = InputEvent_new(mut rt, if before { "beforeinput" } else { "input" }, init)
     let target = node_target(rt.host.doc, n)
-    dispatch_event(mut rt, target, h, true)
+    let accepted = dispatch_event(mut rt, target, h, true)
+    // The snapshots can be retained, but the event exposes them only during dispatch.
+    if has_ranges { event_field(mut rt, h, "targetRanges", js.NULL) }
+    accepted
 }
 
 priv fn edit_set(mut h: Host, n: base.NodeId, anchor: u32, focus: u32) {
@@ -330,6 +337,7 @@ priv fn edit_set(mut h: Host, n: base.NodeId, anchor: u32, focus: u32) {
     h.html_api.data[i].start = std.num.min(anchor, focus)
     h.html_api.data[i].end = std.num.max(anchor, focus)
     h.html_api.data[i].direction = if focus < anchor { "backward" } else if focus == anchor { "none" } else { "forward" }
+    h.html_api.data[i].selection_moves += 1
 }
 
 priv fn edit_key(mut rt: js.Runtime, n: base.NodeId, k: KeyStroke) {
@@ -355,17 +363,21 @@ priv fn edit_key(mut rt: js.Runtime, n: base.NodeId, k: KeyStroke) {
     if kind == "" { return }
     let data: Option<str> = if kind == "insertText" { .Some(k.key.clone()) } else { .None }
     if !edit_notify(mut rt, n, kind, data, true) || !connected(rt.host.doc, n) { return }
-    // textInput is the legacy, independently cancelable step before mutation.
-    if data is .Some(piece) {
-        let event = new_event(mut rt, CLS_TEXT_EVENT, "textInput", EventInit { bubbles: true, cancelable: true, composed: true })
-        let t = rt.str(piece)
-        event_field(mut rt, event, "data", t)
-        let window = rt.global()
-        event_field(mut rt, event, "view", window)
-        let target = node_target(rt.host.doc, n)
-        if !dispatch_event(mut rt, target, event, true) { return }
-    }
+    if data is .Some(piece) { if !text_input(mut rt, n, piece) { return } }
     let _ = edit_apply(mut rt, n, kind, data)
+}
+
+/// `textInput` is the legacy, independently cancelable step between `beforeinput` and the mutation, for typed
+/// and for inserted text. React hydrates a server-rendered field in it: without it the first event it hears is
+/// `input`, when the new value is already there, and hydration puts the old one back.
+priv fn text_input(mut rt: js.Runtime, n: base.NodeId, text: str) -> bool {
+    let event = new_event(mut rt, CLS_TEXT_EVENT, "textInput", EventInit { bubbles: true, cancelable: true, composed: true })
+    let t = rt.str(text)
+    event_field(mut rt, event, "data", t)
+    let window = rt.global()
+    event_field(mut rt, event, "view", window)
+    let target = node_target(rt.host.doc, n)
+    dispatch_event(mut rt, target, event, true)
 }
 
 /// Shared by real key input and insertText. Read selection *after* beforeinput:
