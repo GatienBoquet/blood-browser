@@ -1,0 +1,121 @@
+diff --git a/bench/js/main.blood b/bench/js/main.blood
+index b020f3e..bb6ae96 100644
+--- a/bench/js/main.blood
++++ b/bench/js/main.blood
+@@ -15,7 +15,9 @@ priv fn sample(setup: str, src: str, name: str) -> str fails { std.sys.IoError }
+         let v = rt.eval_script(src, name)?
+         let ns = std.perf.now_ns() - t
+         let pause = rt.gc_ns - gc
+-        "$realm\t$ns\t$pause\t${std.json.encode(rt.to_text(v)?)}\n"
++        let counts = ""
++        for i in 0..rt.tallies.len() { if rt.tallies[i] != 0 { counts.push("tally ${i / 8} ${i % 8} ${rt.tallies[i]}\n") } }
++        "$realm\t$ns\t$pause\t${std.json.encode(rt.to_text(v)?)}\n$counts"
+     } catch {
+         js.Throw { v } => "$realm\t0\t0\t${std.json.encode(rt.format_uncaught(v))}\n"
+     }
+diff --git a/pkg/engine/js/interpreter.blood b/pkg/engine/js/interpreter.blood
+index 4b9e2cd..167f93b 100644
+--- a/pkg/engine/js/interpreter.blood
++++ b/pkg/engine/js/interpreter.blood
+@@ -284,6 +284,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
+             c = rt.code[pc + 2]
+             pc += 3
+         }
++        tally(mut rt, frame, op, ins, pc, a, b, c)
+         let dst = base + a
+         // A single opcode match for numeric operands. Keeping this here
+         // matters: Blood 0.0.21 emitted calls even with @inline(always).
+diff --git a/pkg/engine/js/runtime.blood b/pkg/engine/js/runtime.blood
+index 972c51b..f370db7 100644
+--- a/pkg/engine/js/runtime.blood
++++ b/pkg/engine/js/runtime.blood
+@@ -330,6 +330,8 @@ pub linear struct Runtime {
+     pub thrown_at: Option<(str, u32, u32)> = .None
+     pub made_at: u64 = 0
+     pub random: u64
++    pub tallies: Vec<u64> = []
++    priv tally_before: u64 = 0
+     /// Set from supplied TZif bytes before running scripts. UTC unless configured.
+     pub date_zone: js.date.Zone = js.date.Zone.utc()
+ }
+diff --git a/pkg/engine/js/tally.blood b/pkg/engine/js/tally.blood
+new file mode 100644
+index 0000000..4a52fef
+--- /dev/null
++++ b/pkg/engine/js/tally.blood
+@@ -0,0 +1,75 @@
++/// For measurements only: which instructions run, and how each would fare in native code.
++namespace js
++
++priv const T_NATIVE: u64 = 1
++priv const T_ALLOC: u64 = 2
++priv const T_CALL: u64 = 3
++priv const T_LEAF: u64 = 4
++priv const T_TAIL: u64 = 5
++priv const T_HOST: u64 = 6
++priv const T_OTHER: u64 = 7
++
++priv fn tally_kind(rt: Runtime, frame: Frame, op: u32, ins: u32, pc: u32, a: u32, b: u32, c: u32) -> u64 {
++    let base = frame.base
++    if (op >= BIN && op < UN) || op == JFCMP {
++        let branch = op == JFCMP
++        let k = if branch { ins >> 24 } else { op - BIN }
++        let x = rt.stack[if branch { base + a } else { base + b }]
++        if branch && c == NIL { return T_NATIVE }
++        let y = operand(rt, base, c)
++        if x.is_number() && y.is_number() { return if k == 5 || (k == 4 && !(x.is_int() && y.is_int())) || k > 19 { T_OTHER } else { T_NATIVE } }
++        if k >= 12 && k < 16 && !quick_equal(rt, k, x, y).is_empty() { return T_NATIVE }
++        return T_OTHER
++    }
++    match op {
++        MOV | LOAD | ARG | JMP | JF | JT | JNULL | JDEF | JEMPTY | SCOPED | SET_SCOPED | LEAVE | CLEAR | COERCIBLE | LOOP_LT | STEP_LOCAL | TRY | END_TRY => T_NATIVE
++        AS_NUM => if rt.stack[base + b].is_number() { T_NATIVE } else { T_OTHER }
++        TO_KEY => if rt.stack[base + b].is_string() { T_NATIVE } else { T_OTHER }
++        UPDATE => if rt.stack[base + b].is_int() { T_NATIVE } else { T_OTHER }
++        UN => if c == 4 || quick_unary(rt, c, rt.stack[base + b]).is_empty() { T_OTHER } else { T_NATIVE }
++        TOP | SET_TOP => if top_slot(rt, rt.funcs[frame.func].unit, rt.stack[base + 1], b, c) != 0 { T_NATIVE } else { T_OTHER }
++        ENV | ARRAY | CLOSURE | RECORD | OBJECT | APPEND => T_ALLOC
++        INDEX | SETINDEX => {
++            let o = rt.stack[base + b]
++            let k = rt.stack[base + c]
++            if k.is_int() && o.is_object() && rt.class_of(o) == CLASS_ARRAY && k.ix() < rt.array_len(o.ix()) { T_NATIVE } else { T_OTHER }
++        }
++        GET | PUT => {
++            let site = rt.sites[c + frame.first_site]
++            let o = rt.stack[base + b]
++            if !o.is_object() { return if o.is_string() && op == GET && site.key == js.sym.LENGTH { T_NATIVE } else { T_OTHER } }
++            let shape = rt.heap[o.ix()].to_u32()
++            if op == GET && site.key == js.sym.LENGTH && rt.class_of(o) == CLASS_ARRAY { return T_NATIVE }
++            for i in 0u32..4 { if site.shapes[i] == shape && (site.watched & (1u8 << i.to_u8()) == 0 || site.epoch == rt.epoch) { return T_NATIVE } }
++            if site.inherited == shape && site.epoch == rt.epoch && site.slot < ACCESS_SLOT { T_NATIVE } else { T_OTHER }
++        }
++        CALL | BARE_CALL | INVOKE | NEW | DIRECT => {
++            let f = rt.stack[base + b]
++            if op == INVOKE {
++                let site = rt.sites[c + frame.first_site]
++                let o = rt.stack[base + b]
++                if !o.is_object() || site.holder == 0 || site.inherited != rt.heap[o.ix()].to_u32() || site.epoch != rt.epoch { return T_OTHER }
++                f = Value { bits: rt.heap[site.holder] }
++            }
++            if rt.class_of(f) == CLASS_NATIVE { return T_HOST }
++            if op == NEW || op == DIRECT || rt.class_of(f) != CLASS_FUNCTION { return T_OTHER }
++            let n = rt.heap[f.ix() + 2].to_u32()
++            if rt.funcs[n].leaf != 0 || rt.funcs[n].expression.op != 0 || rt.funcs[n].scalar != 0 { return T_LEAF }
++            if frame.flags == 0 && rt.funcs[frame.func].strict && rt.handlers.len() == frame.handler && tail_return(rt.code, pc, a) { return T_TAIL }
++            if (rt.funcs[n].kind is .Normal | .Method | .Arrow) && !rt.funcs[n].async_fn && !rt.funcs[n].generator { T_CALL } else { T_OTHER }
++        }
++        RET => if frame.flags == 0 && rt.handlers.len() == frame.handler { T_NATIVE } else { T_OTHER }
++        _ => T_OTHER
++    }
++}
++
++@inline(never)
++priv fn tally(mut rt: Runtime, frame: Frame, op: u32, ins: u32, pc: u32, a: u32, b: u32, c: u32) {
++    if rt.tallies.is_empty() { rt.tallies = Vec.filled(2048, 0); rt.tally_before = T_OTHER }
++    let kind = tally_kind(rt, frame, op, ins, pc, a, b, c)
++    let number = if op == RARE { (ins >> 8) & 255 } else { op }
++    rt.tallies[number.to_u64() * 8 + kind] += 1
++    // Row 255: how often native code would be left.
++    if kind != T_NATIVE && rt.tally_before == T_NATIVE { rt.tallies[2047] += 1 }
++    rt.tally_before = kind
++}
