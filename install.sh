@@ -169,8 +169,12 @@ if test -n "$compiler"; then
     echo "Clang $major: $BLOOD_CC"
     # Links what ordinary use calls together: a page process maps far less of the program (tools/order).
     if test "$(uname -s)" = Linux && test -x tools/order/clang; then
-        "$BLOOD_CC" -fuse-ld=lld -Wl,--version >/dev/null 2>&1 ||
+        if "$BLOOD_CC" -fuse-ld=lld -Wl,--version >/dev/null 2>&1; then
+            # Small functions of one package are inlined in the others (bench/pgo/README.md).
+            if test "$(uname -m)" = x86_64; then export BLOOD_LTO="${BLOOD_LTO:-thin}"; fi
+        else
             echo "Without lld the browser works the same but each page process takes more memory. To get it: install the package lld."
+        fi
         export ORDER_CLANG="$BLOOD_CC" BLOOD_CC="$PWD/tools/order/clang" BLOOD_DIRECT_LD=0
     fi
 else
