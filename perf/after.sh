@@ -5,6 +5,6 @@ npm install --silent --no-save echarts@5.6.0 three@0.180.0 react@19.2.0 react-do
 npx esbuild big.jsx --bundle --minify --jsx=automatic --define:process.env.NODE_ENV='"production"' --outfile=out/big.js --log-level=error
 stock=$(ls -d "$PWD"/node_modules/@context-dot-dev/*linux*/bin/blood-browser)
 export NODE_ENV=production
-node again.mjs "$stock" "$PWD/new/bin/blood-browser" 2>&1 | tee out/again.txt
+timeout 240 node again.mjs "$stock" "$PWD/new/bin/blood-browser" 2>&1 | tee out/again.txt
 (cd .. && npm install --silent --no-save ws > /dev/null 2>&1; timeout 300 node tests/cdp/reuse.mjs perf/new/bin/blood-browser 128 17 2>&1 | tail -5)
 bash profile.sh "$PWD/new/bin/blood-browser"
