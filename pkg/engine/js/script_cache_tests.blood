@@ -160,3 +160,26 @@ test "a function that ran is not parsed again on the next page, others still are
     }
     assert c.trees.len() == 1
 }
+
+test "a script with another number in it needs no parse, and no other difference passes for one" {
+    let c = ScriptCache.new()
+    c.for_client("")
+    let pad = std.text.repeat("-", 9000)
+    let taken: u64 = 0
+    // Each with the one before it in the cache.
+    for (text, value, reused) in [
+        ("let make=(o)=>o.n+1;make({n:10})", 11, false), ("let make=(o)=>o.n+1;make({n:27})", 28, true)
+        ("let make=(o)=>o.n+3;make({n:27})", 30, true), ("let make=(o)=>o.n+1;make({n:42})", 43, false)
+        ("let make=(o)=>o.n+1;make({n:07})", 8, false), ("let make=(o)=>o.n+1;make({n:4.})", 5, false)
+        ("let s='a 12 b';s.length+s[2]*100", 107, false), ("let s='a 32 b';s.length+s[2]*100", 307, false)
+    ] {
+        let rt = page_at("https://a.test/", mut c)?
+        let before = rt.host.script_cache.trees.len()
+        assert rt.eval_client("$text//$pad", "")? == Value.int(value)
+        assert (before - rt.host.script_cache.trees.len() == 1) == reused
+        assert rt.units[0].tree.text().eq("$text//$pad")
+        if reused { taken += 1 }
+        page_ends(move rt, mut c)
+    }
+    assert taken == 2
+}

@@ -72,6 +72,51 @@ priv fn matching_tree(c: ScriptCache, source: [u8], module: bool, place: ScriptP
     .None
 }
 
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Where two texts differ, if that is only in the digits of one whole number, written without a leading zero.
+priv fn other_number(a: [u8], b: [u8]) -> Option<(u64, u64)> {
+    if a.len() != b.len() { return .None }
+    let at = std.bytes.common_prefix_len(a, b)
+    let from = at
+    while from > 0 && is_digit(a[from - 1]) { from -= 1 }
+    let to = at
+    while to < a.len() && is_digit(a[to]) && is_digit(b[to]) { to += 1 }
+    if to == at || to == a.len() || to - from > 15 { return .None }
+    if to - from > 1 && (a[from] == '0' || b[from] == '0') { return .None }
+    // The number ends here in both: no fraction, exponent, other base or suffix.
+    if !(a[to] is ',' | ';' | ')' | ']' | '}' | ' ' | '\n') || !a[to..].eq(b[to..]) { return .None }
+    .Some((from, to))
+}
+
+/// Make `t` the tree of `source`, if that differs from its own text only in a number. Clients put one into the
+/// same script for each document, like the count of the documents so far. Where the tree has a number, both texts
+/// were read alike up to it, and are again from its end on, so nothing but its value differs.
+priv fn renumber(mut t: js.ast.Program, source: [u8]) -> bool {
+    let (from, to) = other_number(t.text(), source) ?? return false
+    let value: u64 = 0
+    for i in from..to { value = value * 10 + (source[i] - '0').to_u64() }
+    let found = false
+    for i in 0..t.nodes.len() {
+        let n = t.nodes[i]
+        if n.op is .Num && n.pos.to_u64() == from {
+            t.nums[n.a.to_u64()] = value.to_f64()
+            found = true
+        }
+    }
+    // It may stand in a string, or in a function whose syntax isn't there.
+    if found { for i in from..to { t.source[i] = source[i] } }
+    found
+}
+
+priv fn take_like(mut c: ScriptCache, source: [u8], module: bool, place: ScriptPlace) -> js.ast.Program fails { NotFound } {
+    if matching_tree(c, source, module, place) is .Some(i) { return take_tree(mut c, i)? }
+    for i in 0..c.trees.len() {
+        if c.trees[i].is_module == module && c.places[i] == place && renumber(mut c.trees[i], source) { return take_tree(mut c, i)? }
+    }
+    fail NotFound {}
+}
+
 priv fn take_tree(mut c: ScriptCache, index: u64) -> js.ast.Program fails { NotFound } {
     let t = c.trees.remove(index)?
     let _ = c.places.remove(index)?
@@ -125,8 +170,8 @@ priv fn place_for(h: web.Host, size: u64, from: ScriptFrom, module: bool) -> Opt
 /// requests from scratch against this document's base URL and import map.
 pub fn parse_web(mut h: web.Host, source: str, from: ScriptFrom, module: bool) -> js.ast.Program fails { js.ast.SyntaxError } {
     let started = if h.o.timings { std.perf.now_ns() } else { 0 }
-    if place_for(h, source.len(), from, module) is .Some(place) && matching_tree(h.script_cache, source, module, place) is .Some(i) {
-        if move (try take_tree(mut h.script_cache, i)) is .Ok(cached) {
+    if place_for(h, source.len(), from, module) is .Some(place) {
+        if move (try take_like(mut h.script_cache, source, module, place)) is .Ok(cached) {
             if h.o.timings { h.clock.add("js reuse", (std.perf.now_ns() - started) / 1000) }
             return move cached
         }
