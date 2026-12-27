@@ -94,10 +94,7 @@ priv fn page_at(url: str, mut c: ScriptCache) -> Runtime fails { std.sys.IoError
     move rt
 }
 
-priv fn page_ends(move rt: Runtime, mut c: ScriptCache) {
-    std.mem.swap(mut rt.host.script_cache, mut c)
-    rt.close_reusing(mut c)
-}
+priv fn page_ends(mut rt: Runtime, mut c: ScriptCache) { std.mem.swap(mut rt.host.script_cache, mut c) }
 
 test "in automation a tree goes back only to the same origin and client" {
     let c = ScriptCache.new()
@@ -108,10 +105,10 @@ test "in automation a tree goes back only to the same origin and client" {
     // The second page is of another site, the third of the first one's, and the fourth has no origin to share.
     for url in ["https://a.test/1", "https://b.test/", "https://a.test/2", "data:text/html,x"] {
         let rt = page_at(url, mut c)?
+        defer { page_ends(mut rt, mut c); rt.close_reusing(mut c) }
         let before = rt.host.script_cache.trees.len()
         assert rt.eval_external(src, "x.js")? == Value.int(2)
         assert before - rt.host.script_cache.trees.len() == kept[i]
-        page_ends(move rt, mut c)
         i += 1
     }
     assert c.trees.len() == 2 && c.places.len() == 2
@@ -127,6 +124,7 @@ test "what a client evaluates in two worlds is kept twice, apart from the same t
     let src = "(function(){let k=0;function deep(x){let step=1;return (()=>{k+=step;return k+x})()} return deep})()//${std.text.repeat("-", 9000)}"
     for i in 0..3 {
         let rt = page_at("https://a.test/", mut c)?
+        defer { page_ends(mut rt, mut c); rt.close_reusing(mut c) }
         for _ in 0..3 {
             let f = rt.eval_client(src, "")?
             assert rt.call(f, UNDEFINED, [Value.int(4)])? == Value.int(5)
@@ -136,9 +134,8 @@ test "what a client evaluates in two worlds is kept twice, apart from the same t
         // The page's own copy.
         let _ = rt.eval_external(src, "x.js")?
         assert rt.host.script_cache.trees.is_empty()
-        page_ends(move rt, mut c)
-        assert c.trees.len() == 3
     }
+    assert c.trees.len() == 3
 }
 
 test "a function that ran is not parsed again on the next page, others still are" {
@@ -149,6 +146,7 @@ test "a function that ran is not parsed again on the next page, others still are
     let nodes: u64 = 0
     for i in 0..4 {
         let rt = page_at("https://a.test/", mut c)?
+        defer { page_ends(mut rt, mut c); rt.close_reusing(mut c) }
         let _ = rt.eval_external(src, "x.js")?
         assert js.parse.is_absent(rt.units[0].tree, 1) == (i == 0)
         assert rt.eval_script("used(1)", "after")? == Value.num(5.5)
@@ -156,7 +154,6 @@ test "a function that ran is not parsed again on the next page, others still are
         if i == 1 { nodes = rt.units[0].tree.nodes.len() }
         if i == 2 { assert rt.units[0].tree.nodes.len() == nodes }
         if i == 3 { assert rt.eval_script("other(2)", "after")? == Value.num(7.5) }
-        page_ends(move rt, mut c)
     }
     assert c.trees.len() == 1
 }
@@ -165,21 +162,20 @@ test "a script with another number in it needs no parse, and no other difference
     let c = ScriptCache.new()
     c.for_client("")
     let pad = std.text.repeat("-", 9000)
-    let taken: u64 = 0
-    // Each with the one before it in the cache.
-    for (text, value, reused) in [
+    // Each finds the ones before it in the cache.
+    let cases: [(str, i32, bool); 8] = [
         ("let make=(o)=>o.n+1;make({n:10})", 11, false), ("let make=(o)=>o.n+1;make({n:27})", 28, true)
         ("let make=(o)=>o.n+3;make({n:27})", 30, true), ("let make=(o)=>o.n+1;make({n:42})", 43, false)
         ("let make=(o)=>o.n+1;make({n:07})", 8, false), ("let make=(o)=>o.n+1;make({n:4.})", 5, false)
         ("let s='a 12 b';s.length+s[2]*100", 106, false), ("let s='a 32 b';s.length+s[2]*100", 306, false)
-    ] {
+    ]
+    for k in cases {
+        let source = "${k.0}//$pad"
         let rt = page_at("https://a.test/", mut c)?
+        defer { page_ends(mut rt, mut c); rt.close_reusing(mut c) }
         let before = rt.host.script_cache.trees.len()
-        assert rt.eval_client("$text//$pad", "")? == Value.int(value)
-        assert (before - rt.host.script_cache.trees.len() == 1) == reused
-        assert rt.units[0].tree.text().eq("$text//$pad")
-        if reused { taken += 1 }
-        page_ends(move rt, mut c)
+        assert rt.eval_client(source, "")? == Value.int(k.1)
+        assert (before - rt.host.script_cache.trees.len() == 1) == k.2
+        assert rt.units[0].tree.text().eq(source)
     }
-    assert taken == 2
 }

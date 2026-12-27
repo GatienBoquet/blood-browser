@@ -111,8 +111,10 @@ priv fn renumber(mut t: js.ast.Program, source: [u8]) -> bool {
 
 priv fn take_like(mut c: ScriptCache, source: [u8], module: bool, place: ScriptPlace) -> js.ast.Program fails { NotFound } {
     if matching_tree(c, source, module, place) is .Some(i) { return take_tree(mut c, i)? }
+    // Only what a client evaluates: a page's scripts are the same each time.
+    let client = c.by_place && place.key.is_empty()
     for i in 0..c.trees.len() {
-        if c.trees[i].is_module == module && c.places[i] == place && renumber(mut c.trees[i], source) { return take_tree(mut c, i)? }
+        if client && c.trees[i].is_module == module && c.places[i] == place && renumber(mut c.trees[i], source) { return take_tree(mut c, i)? }
     }
     fail NotFound {}
 }
