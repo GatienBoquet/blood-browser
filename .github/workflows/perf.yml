@@ -34,7 +34,7 @@ jobs:
           echo "BLOOD_SYSROOT=$(packaging/glibc/sysroot.sh x64 "$RUNNER_TEMP/sysroot")" >> "$GITHUB_ENV"
           echo "BLOOD_CC=$PWD/packaging/glibc/clang" >> "$GITHUB_ENV"
       # Without the compiler's store, which nobody reads again here: 8 minutes instead of more than 24.
-      - run: export BLOOD_QUERY_V2_COLD=1; time ./install.sh build --prefix "$PWD/perf/new"
+      - run: export BLOOD_QUERY_V2_COLD=1; (while sleep 10; do free -m | awk 'NR > 1 { printf "%s %s MB used; ", $1, $3 }'; echo; done > /tmp/memory.txt) & time ./install.sh build --prefix "$PWD/perf/new"; sort -t' ' -k2 -n /tmp/memory.txt | tail -2
       - uses: actions/upload-artifact@v7
         with: { name: blood-browser, path: perf/new/bin/blood-browser }
       - run: bash perf/setup.sh
@@ -78,3 +78,5 @@ jobs:
           # Every minute what the machine is busy with, and an end while it can still say so.
           (while sleep 60; do free -m | awk 'NR > 1 { printf "%s %s MB used, %s free; ", $1, $3, $4 }'; echo; ps -eo rss,etimes,pcpu,args --sort=-rss | sed -n 2,4p | cut -c1-160; done) &
           time timeout 1800 blood test "pkg/${{ matrix.package }}" --slowest 10
+          # A partial restyle against a whole one: the ordinary run takes 8 cases, a hole that review found needed 137.
+          if [ "${{ matrix.package }}" = css ]; then timeout 900 blood test pkg/css -k "a partial restyle gives" --seeds 3000; fi
