@@ -5,12 +5,14 @@ on:
     branches: ['perf/parts']
 permissions:
   contents: read
+  actions: read
 env: { BASE: 6fec4484397d9c36e6eb881e03fd6c4316b7bcae }
 concurrency:
   group: perf-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   stub:
+    if: contains(github.event.head_commit.message, '[build]')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -21,6 +23,7 @@ jobs:
           ./install.sh toolchain; bash perf/setup.sh
           PATH="$HOME/.blood/bin:$PATH" BLOOD_QUERY_V2_COLD=1 bash perf/stub.sh
   build:
+    if: contains(github.event.head_commit.message, '[build]')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy: { fail-fast: false, matrix: { part: [base, copies, copies_consts, copies_moves, nobits, all] } }
@@ -37,14 +40,16 @@ jobs:
       - uses: actions/upload-artifact@v7
         with: { name: "browser-${{ matrix.part }}", path: built/bin/blood-browser }
   compare:
-    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - run: bash perf/setup.sh
       - uses: actions/download-artifact@v7
-        with: { path: perf/built, pattern: 'browser-*' }
+        with: { path: perf/built, pattern: 'browser-*', run-id: 52110070367, github-token: "${{ github.token }}" }
+      # The base was built in the run before.
+      - uses: actions/download-artifact@v7
+        with: { name: browser-base, path: perf/built/browser-base, run-id: 52104899431, github-token: "${{ github.token }}" }
       - run: |
           chmod +x perf/built/*/blood-browser; cd perf; export NODE_ENV=production; parts="base copies copies_consts copies_moves nobits all"
           sed "s#new: process.env.NEW ??#...Object.fromEntries('$parts'.split(' ').map((p) => [p, join(here, 'built/browser-' + p + '/blood-browser')])), new: process.env.NEW ??#" bench.mjs > bench-parts.mjs
