@@ -207,12 +207,12 @@ priv fn push_frame(mut rt: Runtime, args: u32, argc: u32, target: Value, dst: u3
         let fields = rt.hidden(f, 3)
         init_fields(mut rt, this, fields)?
     }
-    let copied = std.num.min(info.prefix.to_u32(), argc)
-    for i in 0u32..copied { rt.stack[base + 5 + i] = rt.stack[args + 2 + i] }
+    let prefix = info.prefix.to_u32()
+    for i in 0u32..prefix { rt.stack[base + 5 + i] = if i < argc { rt.stack[args + 2 + i] } else { UNDEFINED } }
     let async = info.async_fn && !info.generator
     let owner = if async { start_async(mut rt) } else { target }
     rt.frames.push(Frame {
-        pc: info.start + copied, base, first_site: info.first_site, func: number, dst, argc, args: args + 2, handler: rt.handlers.len().to_u32()
+        pc: info.start + prefix, base, first_site: info.first_site, func: number, dst, argc, args: args + 2, handler: rt.handlers.len().to_u32()
         flags: if async { FRAME_RESUMED } else if target.is_object() { FRAME_CONSTRUCT } else { 0 }, realm: rt.realm, new_target: owner
     })
     if target.is_object() { rt.frames[rt.frames.len() - 1].caller_realm = caller_realm }
@@ -479,7 +479,11 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                 save_frame(mut rt, frame, frame.new_target, if op == PAUSE { G_YIELD } else { G_DELEGATE }, pc, a, b, c)
                 return rt.stack[dst]
             }
-            MOV => { rt.stack[dst] = rt.stack[base + b] }
+            MOV => {
+                rt.stack[dst] = rt.stack[base + b]
+                // Two arguments of a call at once.
+                if c != 0 { rt.stack[dst + 1] = rt.stack[base + c] }
+            }
             LOAD => { rt.stack[dst] = rt.consts[b | (c << 8)] }
             ARG => { rt.stack[dst] = if b < frame.argc { rt.stack[frame.args + b] } else { UNDEFINED } }
             JMP | JF | JT | JNULL | JDEF | JEMPTY => {
@@ -838,24 +842,24 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                             rt.funcs[n].realm == rt.realm && (way != WAY_OBJECT || this.is_object()) {
                             // As in `push_frame`: what an arrow finds here belongs to its script or module.
                             if way == WAY_ARROW { this = rt.global() } else if way == WAY_MODULE_ARROW { this = UNDEFINED }
-                            let copied = std.num.min(prefix, c)
                             rt.stack[top] = UNDEFINED
                             rt.stack[top+1] = Value { bits: rt.heap[f.ix()+3] }
                             rt.stack[top+2] = this
                             rt.stack[top+3] = f
                             rt.stack[top+4] = UNDEFINED
-                            for i in 0u32..copied { rt.stack[top+5+i] = rt.stack[args+2+i] }
+                            for i in 0u32..prefix { rt.stack[top+5+i] = if i < c { rt.stack[args+2+i] } else { UNDEFINED } }
+                            let body = start + prefix
                             rt.top = end.to_u32()
                             let handler = rt.handlers.len().to_u32()
                             // Made twice on purpose: to copy the one just made, the processor has to wait until its
                             // small parts have reached memory. That showed in profiles.
-                            rt.frames.push(Frame { pc: start + copied, base: top, first_site, func: n, dst, argc: c, args: args + 2,
+                            rt.frames.push(Frame { pc: body, base: top, first_site, func: n, dst, argc: c, args: args + 2,
                                 handler, flags: 0, realm: rt.realm, new_target: UNDEFINED })
-                            frame = Frame { pc: start + copied, base: top, first_site, func: n, dst, argc: c, args: args + 2,
+                            frame = Frame { pc: body, base: top, first_site, func: n, dst, argc: c, args: args + 2,
                                 handler, flags: 0, realm: rt.realm, new_target: UNDEFINED }
                             fi += 1
                             base = top
-                            pc = start + copied
+                            pc = body
                             continue
                         }
                         push_frame(mut rt, args, c, target, dst)?

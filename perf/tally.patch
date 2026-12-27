@@ -2,13 +2,14 @@ diff --git a/bench/js/main.blood b/bench/js/main.blood
 index b020f3e..bb6ae96 100644
 --- a/bench/js/main.blood
 +++ b/bench/js/main.blood
-@@ -15,7 +15,9 @@ priv fn sample(setup: str, src: str, name: str) -> str fails { std.sys.IoError }
+@@ -15,7 +15,10 @@ priv fn sample(setup: str, src: str, name: str) -> str fails { std.sys.IoError }
          let v = rt.eval_script(src, name)?
          let ns = std.perf.now_ns() - t
          let pause = rt.gc_ns - gc
 -        "$realm\t$ns\t$pause\t${std.json.encode(rt.to_text(v)?)}\n"
 +        let counts = ""
 +        for i in 0..rt.tallies.len() { if rt.tallies[i] != 0 { counts.push("tally ${i / 8} ${i % 8} ${rt.tallies[i]}\n") } }
++        for i in 0..rt.pairs.len() { if rt.pairs[i] != 0 { counts.push("pair ${i / 128} ${i % 128} ${rt.pairs[i]}\n") } }
 +        "$realm\t$ns\t$pause\t${std.json.encode(rt.to_text(v)?)}\n$counts"
      } catch {
          js.Throw { v } => "$realm\t0\t0\t${std.json.encode(rt.format_uncaught(v))}\n"
@@ -29,12 +30,14 @@ diff --git a/pkg/engine/js/runtime.blood b/pkg/engine/js/runtime.blood
 index 972c51b..f370db7 100644
 --- a/pkg/engine/js/runtime.blood
 +++ b/pkg/engine/js/runtime.blood
-@@ -330,6 +330,8 @@ pub linear struct Runtime {
+@@ -330,6 +330,10 @@ pub linear struct Runtime {
      pub thrown_at: Option<(str, u32, u32)> = .None
      pub made_at: u64 = 0
      pub random: u64
 +    pub tallies: Vec<u64> = []
 +    priv tally_before: u64 = 0
++    pub pairs: Vec<u64> = []
++    priv pair_before: u32 = 0
      /// Set from supplied TZif bytes before running scripts. UTC unless configured.
      pub date_zone: js.date.Zone = js.date.Zone.utc()
  }
@@ -43,7 +46,7 @@ new file mode 100644
 index 0000000..4a52fef
 --- /dev/null
 +++ b/pkg/engine/js/tally.blood
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,79 @@
 +/// For measurements only: which instructions run, and how each would fare in native code.
 +namespace js
 +
@@ -68,7 +71,8 @@ index 0000000..4a52fef
 +        return T_OTHER
 +    }
 +    match op {
-+        MOV | LOAD | ARG | JMP | JF | JT | JNULL | JDEF | JEMPTY | SCOPED | SET_SCOPED | LEAVE | CLEAR | COERCIBLE | LOOP_LT | STEP_LOCAL | TRY | END_TRY => T_NATIVE
++        ARG => if b < frame.argc { T_NATIVE } else { T_OTHER }
++        MOV | LOAD | JMP | JF | JT | JNULL | JDEF | JEMPTY | SCOPED | SET_SCOPED | LEAVE | CLEAR | COERCIBLE | LOOP_LT | STEP_LOCAL | TRY | END_TRY => T_NATIVE
 +        AS_NUM => if rt.stack[base + b].is_number() { T_NATIVE } else { T_OTHER }
 +        TO_KEY => if rt.stack[base + b].is_string() { T_NATIVE } else { T_OTHER }
 +        UPDATE => if rt.stack[base + b].is_int() { T_NATIVE } else { T_OTHER }
@@ -111,10 +115,13 @@ index 0000000..4a52fef
 +
 +@inline(never)
 +priv fn tally(mut rt: Runtime, frame: Frame, op: u32, ins: u32, pc: u32, a: u32, b: u32, c: u32) {
-+    if rt.tallies.is_empty() { rt.tallies = Vec.filled(2048, 0); rt.tally_before = T_OTHER }
++    if rt.tallies.is_empty() { rt.tallies = Vec.filled(2048, 0); rt.pairs = Vec.filled(16384, 0); rt.tally_before = T_OTHER }
 +    let kind = tally_kind(rt, frame, op, ins, pc, a, b, c)
 +    let number = if op == RARE { (ins >> 8) & 255 } else { op }
 +    rt.tallies[number.to_u64() * 8 + kind] += 1
++    let plain = if op > BIN && op < UN { BIN } else { op }
++    rt.pairs[rt.pair_before.to_u64() * 128 + plain.to_u64()] += 1
++    rt.pair_before = plain
 +    // Row 255: how often native code would be left.
 +    if kind != T_NATIVE && rt.tally_before == T_NATIVE { rt.tallies[2047] += 1 }
 +    rt.tally_before = kind
