@@ -1,0 +1,74 @@
+name: Perf
+# A push to perf/** runs perf/job.sh if the branch has one (profiling on the released browser, minutes),
+# builds the branch and compares it when the commit message has [build], and runs the unit tests of the packages
+# that it changes since v0.1.4 when the message has [test] (perf/tests.txt, if there, names them instead).
+on:
+  push:
+    branches: ['perf/**']
+permissions:
+  contents: read
+concurrency:
+  group: perf-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash perf/setup.sh
+      - run: "if [ -f perf/job.sh ]; then bash perf/job.sh; else NODE_ENV=production node perf/bench.mjs chromium stock; fi"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: profile, path: perf/out/, if-no-files-found: ignore }
+  build:
+    if: contains(github.event.head_commit.message, '[build]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+      - run: packaging/ci/provision-compiler-memory.sh
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation binutils > /dev/null
+          echo "BLOOD_SYSROOT=$(packaging/glibc/sysroot.sh x64 "$RUNNER_TEMP/sysroot")" >> "$GITHUB_ENV"
+          echo "BLOOD_CC=$PWD/packaging/glibc/clang" >> "$GITHUB_ENV"
+      # Without the compiler's store, which nobody reads again here: 8 minutes instead of more than 24.
+      - run: export BLOOD_QUERY_V2_COLD=1; time ./install.sh build --prefix "$PWD/perf/new"
+      - uses: actions/upload-artifact@v7
+        with: { name: blood-browser, path: perf/new/bin/blood-browser }
+      - run: bash perf/setup.sh
+      - run: node tests/smoke/smoke.mjs perf/new/bin/blood-browser --js
+        continue-on-error: true
+      - run: NODE_ENV=production node perf/bench.mjs chromium stock new
+  packages:
+    if: contains(github.event.head_commit.message, '[test]')
+    runs-on: ubuntu-24.04
+    outputs: { list: "${{ steps.list.outputs.list }}" }
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - id: list
+        run: |
+          if [ -f perf/tests.txt ]; then packages=$(cat perf/tests.txt)
+          else packages=$(git diff --name-only 500977a HEAD -- pkg | cut -d/ -f2 | sort -u); fi
+          echo "list=$(printf '%s\n' $packages | jq -Rnc '[inputs | select(. != "")]')" | tee -a "$GITHUB_OUTPUT"
+  test:
+    needs: packages
+    if: needs.packages.outputs.list != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: { package: "${{ fromJSON(needs.packages.outputs.list) }}" }
+    steps:
+      - uses: actions/checkout@v7
+      - run: packaging/ci/provision-compiler-memory.sh
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld fonts-liberation > /dev/null
+          ./install.sh toolchain
+      - env: { BLOOD_TEST_COHORT: 1, BLOOD_TEST_VM: 1 }
+        run: |
+          export PATH="$HOME/.blood/bin:$PATH"
+          time blood test "pkg/${{ matrix.package }}" --slowest 10
