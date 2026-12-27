@@ -227,6 +227,6 @@ if test "$os" = Linux && test -r /proc/meminfo && test -z "${BUILD_ANYWAY:-}"; t
         exit 1
     fi
 fi
-bounded 1800 blood build app.main -o "$work/blood-browser"
+bounded 1800 blood build app.main --symbols -o "$work/blood-browser"
 place "$work/blood-browser"
 on_path

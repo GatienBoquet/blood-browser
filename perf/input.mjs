@@ -43,14 +43,43 @@ console.table(Object.entries(by).map(([n, l]) => ({ call: n, perRound: +(l.lengt
 const from = marks[marks.length - 4][0]; const all = [...lines.filter((l) => l[0] >= from).map(([t, s]) => [t, s.replace(/^.*?pw:protocol /, '').replace(/\s+/g, ' ').slice(0, 260)]), ...marks.slice(-4).map(([t, n]) => [t, '--- ' + n])].sort((a, b) => a[0] - b[0]);
 writeFileSync(join(here, `out/trace-${kind}.txt`), all.map(([t, s]) => `${(t - from).toFixed(2).padStart(8)} ${s}`).join('\n'));
 console.log(all.map(([t, s]) => `${(t - from).toFixed(2).padStart(8)} ${s}`).join('\n'));
+// The same steps in the page alone: how much is script, style and layout, without the protocol.
+const cdp = await page.context().newCDPSession(page); await cdp.send('Performance.enable');
+const metrics = async () => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map((m) => [m.name, m.value]));
+const parts = {};
+const measure = async (name, f) => { const a = await metrics(), t = performance.now(); await f(); const ms = performance.now() - t, b = await metrics();
+  const x = { ms, script: (b.ScriptDuration - a.ScriptDuration) * 1000, task: (b.TaskDuration - a.TaskDuration) * 1000, style: (b.RecalcStyleDuration - a.RecalcStyleDuration) * 1000, layout: (b.LayoutDuration - a.LayoutDuration) * 1000, styles: b.RecalcStyleCount - a.RecalcStyleCount, layouts: b.LayoutCount - a.LayoutCount };
+  for (const k in x) ((parts[name] ??= {})[k] ??= []).push(x[k]); };
+const mouse = (type, x, y) => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: type === 'mouseMoved' ? 0 : 1 });
+const read = () => page.evaluate(() => document.getElementById('sent').getBoundingClientRect().y);
+for (let i = 0; i < 20; i++) {
+  for (const id of ['open', 'save']) {
+    const b = await page.locator('#' + id).boundingBox(), x = b.x + 5, y = b.y + 5;
+    await measure(id + ' moved', () => mouse('mouseMoved', x, y)); await measure(id + ' moved, read', read);
+    await measure(id + ' pressed', () => mouse('mousePressed', x, y)); await measure(id + ' pressed, read', read);
+    await measure(id + ' released', () => mouse('mouseReleased', x, y)); await measure(id + ' released, read', read);
+    if (id === 'open') { await page.focus('#mail'); await read(); await measure('insertText', () => cdp.send('Input.insertText', { text: 'a@b.c' })); await measure('insertText, read', read); }
+  }
+}
+console.table(Object.entries(parts).map(([step, x]) => ({ step, ...Object.fromEntries(Object.entries(x).map(([k, l]) => [k, +mid(l).toFixed(2)])) })));
+console.log('in the page, median ms', await page.evaluate(async () => {
+  const out = {}, put = (k, t) => (out[k] ??= []).push(performance.now() - t), g = (id) => document.getElementById(id);
+  for (let i = 0; i < 20; i++) {
+    let t = performance.now(); g('open').click(); put('open', t); t = performance.now(); g('sent').getBoundingClientRect(); put('open: read', t);
+    const m = g('mail'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(m, 'q@w.e'); t = performance.now(); m.dispatchEvent(new Event('input', { bubbles: true })); put('input', t); t = performance.now(); g('sent').getBoundingClientRect(); put('input: read', t);
+    t = performance.now(); g('save').click(); put('save', t); t = performance.now(); g('sent').getBoundingClientRect(); put('save: read', t); await new Promise((r) => setTimeout(r, 5));
+    t = performance.now(); document.elementsFromPoint(30, 170); put('hit', t); t = performance.now(); document.querySelectorAll('#open'); put('query', t);
+  }
+  return Object.fromEntries(Object.entries(out).map(([k, l]) => [k, +l.sort((a, b) => a - b)[10].toFixed(2)]));
+}));
 if (p) {
-  const pids = execSync('pgrep blood-browser').toString().trim().split(/\s+/).join(',');
-  const rec = spawn('perf', ['record', '-F', '4000', '-g', '--call-graph', 'fp', '-o', join(here, 'out/perf.data'), '-p', pids], { stdio: 'ignore' });
+  const rec = spawn('perf', ['record', '-a', '-F', '5000', '--call-graph', 'fp', '-o', join(here, 'out/perf.data')], { stdio: 'ignore' });
   await new Promise((r) => setTimeout(r, 500)); lines.length = 0;
-  for (let i = 40; i < 100; i++) await round(i);
+  for (let i = 40; i < 160; i++) await round(i);
   rec.kill('SIGINT'); await new Promise((r) => rec.once('exit', r));
-  const run = (a) => { try { return execSync(`cd ${here}/out && perf report -i perf.data --stdio ${a} 2>/dev/null | grep -v '^#' | grep -v '^$' | cut -c1-170 | head -110`, { maxBuffer: 1e9 }).toString(); } catch (e) { return String(e); } };
-  console.log('== self\n' + run('--no-children -g none')); console.log('== with children\n' + run('--children -g none'));
+  const run = (a, n = 90) => { try { return execSync(`cd ${here}/out && perf report -i perf.data --stdio ${a} 2>/dev/null | grep -v '^#' | grep -v '^$' | cut -c1-190 | head -${n}`, { maxBuffer: 1e9 }).toString(); } catch (e) { return String(e); } };
+  console.log('== programs\n' + run('--no-children -g none --sort comm,dso', 25));
+  if (kind === 'new') { console.log('== self\n' + run('--no-children -g none --sort sym --dso blood-browser', 90)); console.log('== with children\n' + run('--children -g none --sort sym --dso blood-browser', 260)); }
   p.kill();
 }
 await browser.close().catch(() => {}); server.close(); process.exit(0);

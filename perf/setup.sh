@@ -9,3 +9,5 @@ npx playwright install --with-deps --only-shell chromium > /dev/null
 npx esbuild app.jsx --bundle --minify --jsx=automatic --define:process.env.NODE_ENV='"production"' --outfile=out/app.js --log-level=error
 npx esbuild app.jsx --bundle --platform=node --format=esm --jsx=automatic --packages=external --outfile=out/ssr.mjs --log-level=error
 ls -l out
+# Profile a fresh build too, with its symbols.
+[ ! -x new/bin/blood-browser ] || bash job.sh new
