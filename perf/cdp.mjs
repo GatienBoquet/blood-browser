@@ -7,11 +7,18 @@ import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { homedir } from 'node:os';
 import { chromium } from 'playwright';
 
 const here = import.meta.dirname;
 const stock = readdirSync(join(here, 'node_modules/@context-dot-dev')).find((n) => /linux/.test(n));
 const program = { stock: join(here, 'node_modules/@context-dot-dev', stock, 'bin/blood-browser'), new: process.env.NEW ?? join(here, 'new/bin/blood-browser') };
+/** The headless shell Playwright runs by default; `executablePath` names the full browser. */
+function shell() {
+  const root = join(homedir(), '.cache/ms-playwright'), dir = join(root, readdirSync(root).find((n) => n.startsWith('chromium_headless_shell')));
+  const inner = join(dir, readdirSync(dir).find((n) => n.startsWith('chrome-')));
+  return join(inner, readdirSync(inner).find((n) => /^(chrome-)?headless[-_]shell$/.test(n)));
+}
 const now = () => performance.now();
 const pick = (l, p) => [...l].sort((a, b) => a - b)[Math.min(l.length - 1, Math.floor(l.length * p))];
 const show = (l) => `p50 ${pick(l, 0.5).toFixed(3)} p95 ${pick(l, 0.95).toFixed(3)} max ${Math.max(...l).toFixed(3)}`;
@@ -65,7 +72,7 @@ async function dial(port, path) {
 async function start(kind) {
   const port = 20000 + Math.floor(Math.random() * 20000);
   const args = kind === 'chromium' ? ['--headless', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'cdp-'))}`, 'about:blank'] : ['serve', '--cdp', '--port', String(port)];
-  const p = spawn(kind === 'chromium' ? chromium.executablePath() : program[kind], args, { stdio: 'ignore' });
+  const p = spawn(kind === 'chromium' ? shell() : program[kind], args, { stdio: 'ignore' });
   let v; for (let i = 0; ; i++) { try { v = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json(); break; } catch (e) { if (i > 3000) throw e; await sleep(3); } }
   return { pid: p.pid, c: await dial(port, new URL(v.webSocketDebuggerUrl).pathname), kill: () => p.kill('SIGKILL') };
 }

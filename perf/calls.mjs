@@ -5,9 +5,22 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { connect, createServer as tcp } from 'node:net';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+/** The headless shell Playwright runs by default; `executablePath` names the full browser. */
+function shell() {
+  const root = join(homedir(), '.cache/ms-playwright'), dir = join(root, readdirSync(root).find((n) => n.startsWith('chromium_headless_shell')));
+  const inner = join(dir, readdirSync(dir).find((n) => n.startsWith('chrome-')));
+  return join(inner, readdirSync(inner).find((n) => /^(chrome-)?headless[-_]shell$/.test(n)));
+}
+/** Nanoseconds the threads of a process and all below it have run. */
+function ran(root) {
+  const all = readdirSync('/proc').filter((p) => /^\d+$/.test(p)).flatMap((p) => { try { const s = readFileSync(`/proc/${p}/stat`, 'utf8'); return [[+p, +s.slice(s.lastIndexOf(')') + 2).split(' ')[1]]]; } catch { return []; } });
+  const mine = new Set([root]); let n; do { n = mine.size; for (const [p, up] of all) if (mine.has(up)) mine.add(p); } while (n !== mine.size);
+  let ns = 0; for (const p of mine) try { for (const t of readdirSync(`/proc/${p}/task`)) ns += +readFileSync(`/proc/${p}/task/${t}/schedstat`, 'utf8').split(' ')[0]; } catch {}
+  return ns;
+}
 if (!isMainThread) {
   let log = [];
   const s = tcp((a) => {
@@ -27,7 +40,7 @@ if (!isMainThread) {
   const bin = { stock: join(here, 'node_modules/@context-dot-dev', dir, 'bin/blood-browser'), new: join(here, 'new/bin/blood-browser') };
   for (const kind of process.argv.slice(2)) {
     const port = 20000 + Math.floor(Math.random() * 20000);
-    const p = spawn(kind === 'chromium' ? chromium.executablePath() : bin[kind], kind === 'chromium' ? ['--headless', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'c-'))}`] : ['serve', '--cdp', '--port', String(port)], { stdio: 'ignore' });
+    const p = spawn(kind === 'chromium' ? shell() : bin[kind], kind === 'chromium' ? ['--headless', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'c-'))}`] : ['serve', '--cdp', '--port', String(port)], { stdio: 'ignore' });
     let v; for (;;) { try { v = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json(); break; } catch { await new Promise((r) => setTimeout(r, 5)); } }
     const w = new Worker(new URL(import.meta.url), { workerData: { port } }); const via = await new Promise((r) => w.once('message', r));
     const b = await chromium.connectOverCDP(`ws://127.0.0.1:${via}${new URL(v.webSocketDebuggerUrl).pathname}`);
@@ -40,9 +53,9 @@ if (!isMainThread) {
     };
     const sum = {};
     for (let i = 0; i < 25; i++) for (const [n, f] of Object.entries(steps)) {
-      await take(); const t = performance.timeOrigin + performance.now(); await f(); const e = performance.timeOrigin + performance.now(); const log = await take();
+      await take(); const c0 = ran(p.pid); const t = performance.timeOrigin + performance.now(); await f(); const e = performance.timeOrigin + performance.now(); const cpu = (ran(p.pid) - c0) / 1e6; const log = await take();
       if (i < 5) continue;
-      const s = (sum[n] ??= { ms: [], theirs: [], sent: 0, got: 0, bytes: 0, by: {} }); s.ms.push(e - t);
+      const s = (sum[n] ??= { ms: [], theirs: [], sent: 0, got: 0, bytes: 0, by: {}, cpu: [], slow: [] }); s.ms.push(e - t); s.cpu.push(cpu);
       let tx = Buffer.alloc(0), rx = Buffer.alloc(0), open = new Map(), since = 0, wait = 0;
       for (const [at, back, chunk] of log) {
         let buf = Buffer.concat([back ? rx : tx, Buffer.from(chunk)]);
@@ -52,8 +65,8 @@ if (!isMainThread) {
           const m = back ? null : buf.subarray(o, o + 4); if (!back) o += 4; if (buf.length < o + len) break;
           const d = Buffer.from(buf.subarray(o, o + len)); if (m) for (let k = 0; k < d.length; k++) d[k] ^= m[k & 3];
           buf = buf.subarray(o + len); let j; try { j = JSON.parse(d); } catch { continue; }
-          if (!back) { if (!open.size) since = at; open.set(j.id, [j.method, at]); s.sent++; }
-          else { s.got++; s.bytes += len; if (j.id && open.has(j.id)) { const [name, a] = open.get(j.id); (s.by[name] ??= []).push(at - a); open.delete(j.id); if (!open.size) wait += at - since; } }
+          if (!back) { if (!open.size) since = at; open.set(j.id, [j.method, at, JSON.stringify(j.params).slice(-260)]); s.sent++; }
+          else { s.got++; s.bytes += len; if (j.id && open.has(j.id)) { const [name, a] = open.get(j.id); (s.by[name] ??= []).push(at - a); if (at - a > 2 && i === 24) s.slow.push(`${(at - a).toFixed(1)} ${name} ${open.get(j.id)[2]}`); open.delete(j.id); if (!open.size) wait += at - since; } }
         }
         if (back) rx = buf; else tx = buf;
       }
@@ -62,7 +75,8 @@ if (!isMainThread) {
     const med = (l) => [...l].sort((a, b) => a - b)[l.length >> 1];
     for (const [n, s] of Object.entries(sum)) {
       const k = s.ms.length;
-      console.log(`${kind} | ${n} | ${med(s.ms).toFixed(2)} ms, a command unanswered ${med(s.theirs).toFixed(2)} | ${s.sent / k} sent, ${s.got / k} received, ${Math.round(s.bytes / k)} bytes | ${Object.entries(s.by).map(([m, l]) => [m, l.length / k, med(l)]).sort((a, b) => b[1] * b[2] - a[1] * a[2]).slice(0, 7).map(([m, c, t]) => `${m} x${c} ${t.toFixed(2)}`).join(', ')}`);
+      console.log(`${kind} | ${n} | ${med(s.ms).toFixed(2)} ms, a command unanswered ${med(s.theirs).toFixed(2)}, browser cpu ${med(s.cpu).toFixed(2)} | ${s.sent / k} sent, ${s.got / k} received, ${Math.round(s.bytes / k)} bytes | ${Object.entries(s.by).map(([m, l]) => [m, l.length / k, med(l)]).sort((a, b) => b[1] * b[2] - a[1] * a[2]).slice(0, 7).map(([m, c, t]) => `${m} x${c} ${t.toFixed(2)}`).join(', ')}`);
+      for (const x of s.slow) console.log(`${kind} |   slow: ${x}`);
     }
     await b.close().catch(() => {}); p.kill('SIGKILL'); await w.terminate();
   }
