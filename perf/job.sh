@@ -6,12 +6,14 @@ export NODE_ENV=production
 # Apart: npm removes what it doesn't know of from node_modules.
 npm install --silent --prefix rich bootstrap@5.3.3
 # The released browser against this branch's build of an earlier run.
-gh run download 52064227760 -n blood-browser -D built -R "$GITHUB_REPOSITORY"; chmod +x built/blood-browser
+gh run download 52067277366 -n blood-browser -D built -R "$GITHUB_REPOSITORY"; chmod +x built/blood-browser
 for round in 1 2 3; do
   for b in "$(realpath node_modules/@context-dot-dev/*linux*/bin/blood-browser)" "$PWD/built/blood-browser"; do
     echo "== $b"; BIN=$b node dom.mjs; echo "== rich"; BIN=$b RICH=1 node dom.mjs
   done
 done
+# PROFILE=1 for the rest.
+[ -n "${PROFILE:-}" ] || exit 0
 # A build with symbols of an earlier run: perf/build-b.
 gh run download 52061848897 -n blood-browser -D symbols -R "$GITHUB_REPOSITORY"; chmod +x symbols/blood-browser
 nm symbols/blood-browser | wc -l
