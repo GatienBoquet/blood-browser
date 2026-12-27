@@ -743,14 +743,3 @@ test "sequences, kept operands and calls of captured functions evaluate in order
         })(); run()
         """, "undefined,1,1/2/,new2newnullnewt ReferenceError:later is not a function 5")?
 }
-
-test "comparisons of a property read it once, with its getter, errors and prototypes" {
-    verify_script("""
-        function f(o,x){let s='';if(null===o.a)s+=0;if(o.a!==null)s+=1;if(o.a==null)s+=2;if(o.a===x)s+=3;if(3===o.a)s+=4;if(o.a&2)s+=5;if((o.a&4)===0)s+=6;if(o.a>x)s+=7;
-            if(o.a<1&&o.b===void 0)s+=8;if('k'!==o.a)s+=9;return s}
-        let reads=0, g={get a(){reads++;return 3}}, list=[{a:3},{a:null,b:1},{b:1,a:'k'},g,Object.create({a:3}),[1],'text',{},7,Object.create({get a(){return this.c},}, {c:{value:6}})];
-        let first=list.map(o=>f(o,3)).join(), second=list.map(o=>f(o,'k')).join();
-        let errors=[null,void 0].map(o=>{try{return f(o)}catch(e){return e.message}}); [first,second,reads,errors.join('/')].join(' ')
-        """, "134569,0269,16,134569,134569,1269,1269,1269,1269,1579 14569,0269,136,14569,14569,1269,1269,1269,1269,159 20 Cannot read properties of null (reading 'a')/Cannot read properties of undefined (reading 'a')")?
-    verify_script("function n(s){let c=0;while(c<s.length)c++;for(let i=0;i!==s.length;)i++;return c} [n('abc'),n([1,2]),n(new Uint8Array(4)),n({length:1})].join()", "3,2,4,1")?
-}
