@@ -675,7 +675,8 @@ priv fn clear(mut b: Builder, r: u32, how: u32) {
 }
 
 /// Operand b of a `RET` that returns undefined, null, false or true, and not register a.
-priv fn constant_return(v: Value) -> u32 { if v.bits >> 48 == TAG_SPECIAL && !v.is_empty() { v.ix() + 1 } else { 0 } }
+/// A string that isn't made yet has the same tag, so ask for the four by name.
+priv fn constant_return(v: Value) -> u32 { if v == UNDEFINED || v == NULL || v == FALSE || v == TRUE { v.ix() + 1 } else { 0 } }
 
 /// Statements of a script have a value, which `eval` returns. Those of functions don't.
 priv fn no_completion(mut b: Builder) { if b.script { b.load(0, UNDEFINED) } }
