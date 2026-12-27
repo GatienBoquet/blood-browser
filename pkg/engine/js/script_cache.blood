@@ -4,15 +4,44 @@ namespace js
 /// script can cross a page boundary. Neither a URL nor a JS value lives here.
 /// Taking rather than copying the vectors also keeps the live page's memory
 /// accounting identical to a cold load.
+///
+/// An automation process uses `copies` instead: a tree stays here untouched and each load gets a copy, also
+/// when two worlds of one document run the same text, as the scripts of Playwright do in every document.
+///
+/// A script can time its own loading, and so tell whether these bytes were parsed here before. Therefore a
+/// copy goes only to where it came from: see `ScriptPlace`.
 pub struct ScriptCache {
     pub enabled: bool = false
+    pub copies: bool = false
+    /// Whose pages the copies come from: a client that isn't to know of the others. Another one starts empty.
+    priv client: str = ""
+    priv places: Vec<ScriptPlace> = []
     priv trees: Vec<js.ast.Program> = []
     priv bytes: u64 = 0
 }
 
+/// What besides the text decides whether a copy may be used.
+@derive(Eq)
+priv struct ScriptPlace {
+    /// Origins of the window and of the document in it. Empty for what a client evaluates, which no page can
+    /// ask for: the same text in a page is parsed there once more.
+    key: str
+    web_compat: bool
+}
+
 pub fn ScriptCache.new() -> ScriptCache { ScriptCache {} }
 
+pub fn ScriptCache.size(c: ScriptCache) -> u64 { c.bytes }
+
+/// For the pages of an automation client, one after the other in the same process.
+pub fn ScriptCache.for_client(mut c: ScriptCache, client: str) {
+    if c.copies && c.client == client { return }
+    c = ScriptCache { enabled: true, copies: true, client: base.own(client) }
+}
+
 priv const TREE_LIMIT: u64 = 32 * 1024 * 1024
+/// Less for copies: a process with much memory in use isn't given another page.
+priv const COPY_LIMIT: u64 = 16 * 1024 * 1024
 
 priv fn tree_bytes(t: js.ast.Program) -> u64 {
     std.mem.size_of<js.ast.Program>() + t.source.cap() + t.extra.cap()
@@ -61,6 +90,38 @@ priv fn keep_tree(mut c: ScriptCache, move t: js.ast.Program) {
     c.trees.push(move t)
 }
 
+priv fn copy_tree(mut c: ScriptCache, source: [u8], module: bool, place: ScriptPlace) -> js.ast.Program fails { NotFound } {
+    for i in 0..c.trees.len() {
+        if c.trees[i].is_module != module || c.places[i] != place { continue }
+        let bytes = c.trees[i].text()
+        if bytes.len() != source.len() || !bytes.eq(source) { continue }
+        // The one used last goes last.
+        let t = c.trees.remove(i)?
+        let s = c.places.remove(i)?
+        let copy = t.clone()
+        c.trees.push(move t)
+        c.places.push(move s)
+        return move copy
+    }
+    fail NotFound {}
+}
+
+/// Keep a copy of a tree that nothing has been compiled from yet.
+priv fn keep_copy(mut c: ScriptCache, t: js.ast.Program, move place: ScriptPlace) {
+    // What is measured is the original, which has room to spare that a copy doesn't.
+    let size = tree_bytes(t)
+    if size > COPY_LIMIT { return }
+    while c.trees.len() >= 96 || c.bytes + size > COPY_LIMIT {
+        let old = c.trees.remove(0) catch { NotFound {} => return }
+        let _ = c.places.remove(0) catch { NotFound {} => return }
+        c.bytes -= tree_bytes(old)
+    }
+    let copy = t.clone()
+    c.bytes += tree_bytes(copy)
+    c.trees.push(move copy)
+    c.places.push(move place)
+}
+
 pub fn Runtime.close_reusing(move rt: Runtime, mut c: ScriptCache) {
     if !rt.terminated && c.enabled {
         let units = std.mem.take(mut rt.units)
@@ -72,14 +133,31 @@ pub fn Runtime.close_reusing(move rt: Runtime, mut c: ScriptCache) {
 }
 
 priv fn eligible(h: web.Host, size: u64) -> bool {
-    h.script_cache.enabled && h.o.scripts && size >= 4096 && size <= 2 * 1024 * 1024
+    h.script_cache.enabled && !h.script_cache.copies && h.o.scripts && size >= 4096 && size <= 2 * 1024 * 1024
+}
+
+/// Where a script comes from, as far as sharing its syntax goes.
+@derive(Copy, Eq, Show)
+pub enum From { Inline, External, Client }
+
+/// The place in the cache for a script that is about to be parsed, if it has one.
+priv fn place_for(h: web.Host, size: u64, from: From, module: bool) -> Option<ScriptPlace> {
+    if !h.script_cache.copies || from is .Inline || size < 4096 || size > 4 * 1024 * 1024 { return .None }
+    let web_compat = !module && h.o.scripts
+    if from is .Client { return .Some(ScriptPlace { key: "", web_compat }) }
+    let key = h.script_site()
+    if key.is_empty() { .None } else { .Some(ScriptPlace { key: move key, web_compat }) }
 }
 
 /// The module loader needs the tree before a realm exists. Always resolve
 /// requests from scratch against this document's base URL and import map.
-pub fn parse_web(mut h: web.Host, source: str, external: bool, module: bool) -> js.ast.Program fails { js.ast.SyntaxError } {
+pub fn parse_web(mut h: web.Host, source: str, from: From, module: bool) -> js.ast.Program fails { js.ast.SyntaxError } {
     let started = if h.o.timings { std.perf.now_ns() } else { 0 }
-    if external && eligible(h, source.len()) && matching_tree(h.script_cache, source, module) is .Some(i) {
+    let place = place_for(h, source.len(), from, module)
+    if place is .Some(s) {
+        if move (try copy_tree(mut h.script_cache, source, module, s)) is .Ok(known) { return move known }
+    }
+    if from is .External && eligible(h, source.len()) && matching_tree(h.script_cache, source, module) is .Some(i) {
         if move (try take_tree(mut h.script_cache, i)) is .Ok(cached) {
             if h.o.timings { h.clock.add("js reuse", (std.perf.now_ns() - started) / 1000) }
             return move cached
@@ -88,5 +166,6 @@ pub fn parse_web(mut h: web.Host, source: str, external: bool, module: bool) -> 
     let tree = js.parse.parse(source, if module { .Module } else { .Script },
         js.parse.Options { web_compat: !module && h.o.scripts, lazy: source.len() >= 8192 })?
     if h.o.timings { h.clock.add("js parse", (std.perf.now_ns() - started) / 1000) }
+    if move place is .Some(s) { keep_copy(mut h.script_cache, tree, move s) }
     move tree
 }

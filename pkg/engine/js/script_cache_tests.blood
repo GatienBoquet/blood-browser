@@ -60,7 +60,7 @@ test "module goal is part of the key, even for identical source" {
         std.mem.swap(mut rt.host.script_cache, mut c)
         assert matching_tree(rt.host.script_cache, src, false).is_none()
         assert matching_tree(rt.host.script_cache, src, true).is_some() == (i == 1)
-        let tree = parse_web(mut rt.host, src, true, true)?
+        let tree = parse_web(mut rt.host, src, .External, true)?
         assert tree.is_module && rt.host.script_cache.bytes == 0
         let _ = rt.run_module_program(move tree, "https://example.test/$i.js", false)?
         assert rt.eval_script("result", "test.js")? == Value.int(42)
@@ -84,4 +84,51 @@ test "the final compile cannot retire syntax promised to a later worker" {
         assert rt.host.script_cache.trees.is_empty()
     }
     assert c.trees.len() == 1 && !c.trees[0].scopes.is_empty()
+}
+
+test "a page and a client get copies, each only of what was parsed for the same place" {
+    let c = ScriptCache.new()
+    c.for_client("one")
+    let padding = std.text.repeat(" ", 9000)
+    let src = "let n=1;function next(){return ++n} function unused(){return n+9} next();$padding"
+    for i in 0..3 {
+        let rt = Runtime.new()?
+        defer rt.close()
+        rt.host.o.scripts = true
+        rt.gc_stress = i == 1
+        std.mem.swap(mut rt.host.script_cache, mut c)
+        // The third page is of another site, with the same bytes.
+        rt.host.doc.url = if i == 2 { "https://b.test/" } else { "https://a.test/$i" }
+        assert rt.eval_external(src, "$i.js")? == Value.int(2)
+        assert rt.host.script_cache.trees.len() == (if i == 0 { 1 } else if i == 1 { 2 } else { 3 })
+        assert rt.eval_script("next()+unused()", "after")? == Value.int(15)
+        // What a client evaluates is apart from what a page loads.
+        let same = "(function(){let k=0;return ()=>++k})()//$padding"
+        for _ in 0..2 {
+            let f = rt.eval_client(same, "")?
+            assert rt.call(f, UNDEFINED, [])? == Value.int(1)
+        }
+        assert rt.host.script_cache.trees.len() == (if i == 2 { 3 } else { 2 })
+        assert !rt.units[0].reusable
+        for t in rt.host.script_cache.trees { assert t.is_whole() }
+        std.mem.swap(mut rt.host.script_cache, mut c)
+    }
+    c.for_client("one")
+    assert c.trees.len() == 3 && c.places.len() == 3 && c.bytes > 0
+    c.for_client("two")
+    assert c.trees.is_empty() && c.bytes == 0
+}
+
+test "nothing is kept for an opaque origin, inline scripts or a syntax error" {
+    let padding = std.text.repeat(" ", 5000)
+    let rt = Runtime.new()?
+    defer rt.close()
+    rt.host.o.scripts = true
+    rt.host.script_cache.for_client("")
+    rt.host.doc.url = "data:text/html,x"
+    let _ = rt.eval_external("1;$padding", "a.js")?
+    rt.host.doc.url = "https://a.test/"
+    let _ = rt.eval_script("2;$padding", "inline")?
+    assert (try rt.eval_client("let;$padding )", "")).is_err()
+    assert rt.host.script_cache.trees.is_empty()
 }

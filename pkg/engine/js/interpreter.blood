@@ -2,23 +2,28 @@ namespace js
 
 /// Script completion, not a stringified result. A thrown JS value is the payload of Throw.
 pub fn Runtime.eval_script(mut rt: Runtime, source: str, name: str) -> Value fails { Throw } {
-    eval_source(mut rt, source, name, false)?
+    eval_source(mut rt, source, name, .Inline)?
 }
 
 pub fn Runtime.eval_external(mut rt: Runtime, source: str, name: str) -> Value fails { Throw } {
-    eval_source(mut rt, source, name, true)?
+    eval_source(mut rt, source, name, .External)?
 }
 
-priv fn eval_source(mut rt: Runtime, source: str, name: str, external: bool) -> Value fails { Throw } {
+/// `eval_script` for what a client of the browser evaluates, often the same text in every document.
+pub fn Runtime.eval_client(mut rt: Runtime, source: str, name: str) -> Value fails { Throw } {
+    eval_source(mut rt, source, name, .Client)?
+}
+
+priv fn eval_source(mut rt: Runtime, source: str, name: str, from: From) -> Value fails { Throw } {
     rt.poll()?
     if source.len() > rt.heap_limit {
         rt.terminated = true
         fail rt.range_error("JavaScript source exceeds heap limit")
     }
-    let tree = parse_web(mut rt.host, source, external, false) catch {
+    let tree = parse_web(mut rt.host, source, from, false) catch {
         js.ast.SyntaxError { message, pos } => { fail source_error(mut rt, message, source, name, pos) }
     }
-    rt.eval_program(move tree, name, external && eligible(rt.host, source.len()))?
+    rt.eval_program(move tree, name, from is .External && eligible(rt.host, source.len()))?
 }
 
 pub fn Runtime.eval_program(mut rt: Runtime, move tree: js.ast.Program, name: str, reusable: bool = false) -> Value fails { Throw } {

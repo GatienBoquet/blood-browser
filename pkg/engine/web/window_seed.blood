@@ -5,6 +5,8 @@ namespace web
 pub linear struct WindowSeed {
     priv ready: Vec<js.Runtime>
     priv ua: css.UaCache
+    /// Syntax of the scripts that earlier pages of this process ran.
+    priv scripts: js.ScriptCache = js.ScriptCache.new()
 }
 
 pub fn WindowSeed.empty() -> WindowSeed {
@@ -57,6 +59,20 @@ pub fn WindowSeed.instantiate(source: WindowSeed, mut dest: WindowSeed) {
 /// document instead of being copied: the page has it from here until `return_sheet`. A document
 /// that finds none, a frame or a second window, makes its own as before.
 pub fn Page.lend_sheet(mut p: Page, mut source: WindowSeed) { p.host.view.css.borrow_ua(mut source.ua) }
+
+/// Memory of that syntax, which is bounded.
+pub fn WindowSeed.script_bytes(s: WindowSeed) -> u64 { s.scripts.size() }
+
+/// The same with the syntax of scripts, for a page of `client`.
+pub fn Page.lend_scripts(mut p: Page, mut source: WindowSeed, client: str) {
+    source.scripts.for_client(client)
+    std.mem.swap(mut p.host.script_cache, mut source.scripts)
+}
+
+/// Only for a page that ended well.
+pub fn Page.return_scripts(mut p: Page, mut source: WindowSeed) {
+    source.scripts = std.mem.replace(mut p.host.script_cache, js.ScriptCache.new())
+}
 
 pub fn Page.return_sheet(mut p: Page, mut source: WindowSeed) {
     if source.ua.ready() || p.top >= p.host.documents() { return }
