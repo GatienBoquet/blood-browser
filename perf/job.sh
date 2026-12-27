@@ -8,7 +8,7 @@ sudo apt-get install -y -qq clang lld > /dev/null
 export PATH="$HOME/.blood/bin:$PATH" BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1
 run() {
   blood test pkg/css -k "a text change before it" 2>&1 | tail -25 | cut -c1-300
-  echo "--- fuzz, as often as usual"; blood test pkg/css -k "a partial restyle gives" 2>&1 | tail -12 | cut -c1-600
+  echo "--- fuzz, 100 seeds"; blood test pkg/css -k "a partial restyle gives" --seeds 100 2>&1 | tail -12 | cut -c1-600
   echo "--- fuzz, 3000 seeds"; blood test pkg/css -k "a partial restyle gives" --seeds 3000 2>&1 | tail -12 | cut -c1-600
 }
 echo "=== with the fix"; run
