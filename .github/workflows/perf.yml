@@ -41,13 +41,28 @@ jobs:
       - run: node tests/smoke/smoke.mjs perf/new/bin/blood-browser --js
         continue-on-error: true
       - run: NODE_ENV=production node perf/bench.mjs chromium stock new
-  test:
+  packages:
     if: contains(github.event.head_commit.message, '[test]')
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    outputs: { list: "${{ steps.list.outputs.list }}" }
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
+      - id: list
+        run: |
+          if [ -f perf/tests.txt ]; then packages=$(cat perf/tests.txt)
+          else packages=$(git diff --name-only 500977a HEAD -- pkg | cut -d/ -f2 | sort -u); fi
+          echo "list=$(printf '%s\n' $packages | jq -Rnc '[inputs | select(. != "")]')" | tee -a "$GITHUB_OUTPUT"
+  test:
+    needs: packages
+    if: needs.packages.outputs.list != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: { package: "${{ fromJSON(needs.packages.outputs.list) }}" }
+    steps:
+      - uses: actions/checkout@v7
       - run: packaging/ci/provision-compiler-memory.sh
       - run: |
           sudo apt-get update -qq
@@ -56,9 +71,4 @@ jobs:
       - env: { BLOOD_TEST_COHORT: 1, BLOOD_TEST_VM: 1 }
         run: |
           export PATH="$HOME/.blood/bin:$PATH"
-          if [ -f perf/tests.txt ]; then packages=$(cat perf/tests.txt)
-          else packages=$(git diff --name-only 500977a HEAD -- pkg | cut -d/ -f2 | sort -u); fi
-          echo "Packages: $packages"
-          failed=
-          for p in $packages; do echo "::group::$p"; time blood test "pkg/$p" || failed="$failed $p"; echo "::endgroup::"; done
-          [ -z "$failed" ] || { echo "FAILED TESTS IN:$failed"; exit 1; }
+          time blood test "pkg/${{ matrix.package }}" --slowest 10
