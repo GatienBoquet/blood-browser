@@ -72,6 +72,8 @@ pub struct PageOptions {
     pub check_layout: bool = false
     pub trace_layout: bool = false
     pub settle_ms: u64 = 5000
+    /// Time between two frames, in ns: 60 a second unless a client asks for a faster screen.
+    pub frame_ns: u64 = 16_666_667
     /// A later action or explicit wait can observe the passage of time.
     pub observe_wait: bool = false
     pub replay_io: bool = false
