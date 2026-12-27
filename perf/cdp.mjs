@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { chromium } from 'playwright';
@@ -26,7 +27,19 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const js = existsSync(join(here, 'out/app.js')) ? readFileSync(join(here, 'out/app.js')) : 'window.ok=1';
 const seen = []; let sockets = 0;
+const big = Buffer.from(Array.from({ length: 30000 }, (_, i) => `window.v${i}="part ${i * 7919 % 10007}";`).join('\n'));
+const packed = { gzip: gzipSync(big), br: brotliCompressSync(big) };
+let unchanged = 0;
 const server = createServer((q, r) => {
+  const [, kind, slow] = /^\/(slow|tag|gzip|br|plain)(\d*)\.js/.exec(q.url) ?? [];
+  if (kind) {
+    seen.push({ t: now(), url: q.url });
+    if (kind === 'slow') { setTimeout(() => { r.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' }); r.end('window.n=1'); }, 20); return; }
+    if (kind === 'tag') { if (q.headers['if-none-match'] === '"a"') { unchanged++; r.writeHead(304, { etag: '"a"' }); r.end(); } else { r.writeHead(200, { 'content-type': 'text/javascript', etag: '"a"', 'cache-control': 'no-cache' }); r.end('window.n=1'); } return; }
+    const body = packed[kind] ?? big; r.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store', ...(packed[kind] ? { 'content-encoding': kind } : {}) }); r.end(body); return;
+  }
+  const many = { '/slowpage': 'slow', '/tagpage': 'tag', '/gzippage': 'gzip', '/brpage': 'br', '/plainpage': 'plain' }[q.url];
+  if (many) { r.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' }); r.end('<!doctype html><title>m</title>' + Array.from({ length: { slow: 12, tag: 20 }[many] ?? 1 }, (_, i) => `<script src=/${many}${i}.js></script>`).join('')); return; }
   seen.push({ t: now(), url: q.url, port: q.socket.remotePort });
   const still = /^\/(app|s\d+)\.js/.test(q.url);
   const type = q.url.endsWith('.js') ? 'text/javascript' : q.url.endsWith('.css') ? 'text/css' : 'text/html';
@@ -132,7 +145,7 @@ const phases = {
     await run('parsed and run', 'Runtime.evaluate', { expression: `(function(){const module={};${real}})();1` }, sid, 30);
   },
   async network(kind, c) {
-    for (const path of ['/', '/app', '/scripts', '/fresh']) {
+    for (const path of (process.env.PATHS ?? '/,/app,/scripts,/fresh').split(',')) {
       const { sid } = await page(c);
       for (const d of ['Page', 'Runtime', 'Network']) await c.send(d + '.enable', {}, sid);
       const first = []; const again = []; let asked = 0, dials = 0;
@@ -140,7 +153,7 @@ const phases = {
       const s0 = seen.length, k0 = sockets;
       for (let i = 0; i < 20; i++) again.push(await go(c, sid, base + path));
       asked = seen.length - s0; dials = sockets - k0;
-      console.log(`${kind} | navigate ${path} until load | first ${first[0].toFixed(1)} | again ${show(again)} | requests ${asked / 20}, new connections ${dials / 20} per load`);
+      console.log(`${kind} | navigate ${path} until load | first ${first[0].toFixed(1)} | again ${show(again)} | requests ${asked / 20}, new connections ${dials / 20} per load, ${unchanged} answers 304 so far`);
     }
     const { sid } = await page(c);
     await go2(c, sid);
