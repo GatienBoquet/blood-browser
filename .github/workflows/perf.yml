@@ -47,7 +47,10 @@ jobs:
       - run: bash perf/setup.sh
       - run: node tests/smoke/smoke.mjs perf/new/bin/blood-browser --js
         continue-on-error: true
-      - run: (cd tests/cdp && npm ci --silent) && node tests/cdp/run.mjs --browser "$PWD/perf/new/bin/blood-browser" --jobs 3 --quiet --timeout 20000 2>&1 | tail -30
+      - run: (cd tests/cdp && npm ci --silent) && node tests/cdp/run.mjs --browser "$PWD/perf/new/bin/blood-browser" --jobs 3 --timeout 20000 2>&1 | tail -30
+        continue-on-error: true
+      # Failed about every second time with the idle frame, until clocks were converted without rounding.
+      - run: for i in $(seq 40); do node tests/cdp/run.mjs --browser "$PWD/perf/new/bin/blood-browser" --lib protocol --filter "navigation timing is present" --timeout 20000 2>&1 | grep -E '^FAIL|^protocol:' | cut -c1-200; done | sort | uniq -c
         continue-on-error: true
       - run: NODE_ENV=production ROUNDS=7 node perf/bench.mjs chromium stock new
       # The options of this branch, each against Chromium with the same one.
