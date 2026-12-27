@@ -364,14 +364,27 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
                 }
                 rt.stack[dst] = result
             }
-            JFCMP => {
-                // Comparisons, `==` to `>=`, 12 to 19, and the tests of bits that `bits_test` makes.
+            JFCMP | JFGET => {
+                // Comparisons, `==` to `>=`, 12 to 19, and the tests of bits that `jump_unless` makes.
                 let k = ins >> 24
-                let x = rt.stack[dst]
+                let x = if op == JFCMP { rt.stack[dst] } else {
+                    let o = rt.stack[base + (a & 255)]
+                    let site = frame.first_site + (a >> 8)
+                    let offset = rt.sites[site].inline_offset
+                    if o.is_object() && offset != 0 && rt.sites[site].shapes[0] == rt.heap[o.ix()].to_u32() {
+                        Value { bits: rt.heap[o.ix() + offset] }
+                    } else {
+                        rt.frames[fi].pc = pc
+                        method_lookup(mut rt, site, o)?
+                    }
+                }
                 if c == NIL {
                     let equal = if k >= 14 { x.is_null() }
                         else { x.is_nullish() || (x.is_object() && (rt.heap[x.ix()] >> 32).to_u8() == CLASS_HOST_ALL) }
-                    if equal == (k & 1 != 0) { pc = b }
+                    if equal != (k & 1 != 0) { continue }
+                    // See below for this check.
+                    if b.to_u64() >= rt.code.len() { fail rt.syntax_error("Invalid jump") }
+                    pc = b
                     continue
                 }
                 let y = if c < 128 { rt.stack[base + c] }

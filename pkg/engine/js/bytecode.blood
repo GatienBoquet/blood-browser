@@ -404,7 +404,9 @@ priv const PARAMETERS_DONE: u32 = 95
 priv const SUPER_BASE: u32 = 134
 /// BARE_CALL of a captured variable: c holds the arguments' number, the levels out and the slot, from the low byte up.
 priv const CALL_SCOPED: u32 = 123
-priv const INIT_INSTANCE: u32 = 124
+priv const INIT_INSTANCE: u32 = 135
+/// JFCMP on a property of a register: a holds the register in its low byte and the site above it.
+priv const JFGET: u32 = 124
 priv const DIRECT_LIST: u32 = 125
 priv const ENUM_NEXT: u32 = 113
 priv const COERCIBLE: u32 = 112
@@ -2017,20 +2019,13 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
             op = n.flags.to_u32() & 31
             // Only equality has an opposite: with NaN neither `<` nor `>=` holds.
             let relation = if when { op ^ 1 } else { op }
-            let saved = b.next
             let bits = u.tree.nodes[n.a]
             let zero = constant_value(u, n.b)
             if op <= 15 && bits.op is .Binary && bits.flags & 31 == 9 && zero.is_int() && zero.as_int() == 0 {
-                bits_test(mut b, u, bits, tmp, match relation { 12 => 10, 13 => 9, 14 => 6, _ => 5 }, mut to)
+                jump_unless(mut b, u, bits, tmp, match relation { 12 => 10, 13 => 9, 14 => 6, _ => 5 }, mut to)
                 return
             }
-            let lhs = binary_left(mut b, u, n, tmp)
-            // The wide branch has room for a null sentinel; no LOAD or
-            // coercion is needed for either equality relation with null.
-            let rhs = if op <= 15 && u.tree.nodes[n.b].op is .Null { NIL } else { binary_rhs(mut b, u, n.b) }
-            b.emit_raw(JFCMP | (relation << 24), lhs, NIL, rhs)
-            b.next = saved
-            to.push(b.code.len().to_u32() - 2)
+            jump_unless(mut b, u, n, tmp, relation, mut to)
             return
         }
         .Seq if !b.script => {
@@ -2039,7 +2034,7 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
             branch(mut b, u, parts[parts.len() - 1], tmp, when, mut to)
             return
         }
-        .Binary if op == 9 => { bits_test(mut b, u, n, tmp, if when { 10 } else { 9 }, mut to); return }
+        .Binary if op == 9 => { jump_unless(mut b, u, n, tmp, if when { 10 } else { 9 }, mut to); return }
         _ => {}
     }
     let from = local_read(b, u, n)
@@ -2047,12 +2042,23 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
     to.push(b.jump(if when { JT } else { JF }, from))
 }
 
-/// Jump unless `x & y`, the node `n`, is what `wanted` says: 9 truthy, 10 falsy, 5 `!== 0`, 6 `=== 0`.
-priv fn bits_test(mut b: Builder, u: Unit, n: js.ast.Node, tmp: u32, wanted: u32, mut to: Vec<u32>) {
+/// Jump unless `wanted` holds between the operands of node `n`: a comparison, 12 to 19, or of `x & y` that it is
+/// truthy (9), falsy (10), `!== 0` (5) or `=== 0` (6).
+priv fn jump_unless(mut b: Builder, u: Unit, n: js.ast.Node, tmp: u32, wanted: u32, mut to: Vec<u32>) {
     let saved = b.next
-    let lhs = binary_left(mut b, u, n, tmp)
-    let rhs = binary_rhs(mut b, u, n.b)
-    b.emit_raw(JFCMP | (wanted << 24), lhs, NIL, rhs)
+    let left = u.tree.nodes[n.a]
+    let object = if left.op is .Member && left.flags & js.ast.F_OPTIONAL == 0 { local_read(b, u, u.tree.nodes[left.a]) } else { NIL }
+    // The right side has to be there already: nothing may run between reading the property and comparing it.
+    let fused = object < 256 && (!constant_value(u, n.b).is_empty() || local_read(b, u, u.tree.nodes[n.b]) != NIL)
+    let lhs = if fused { NIL } else { binary_left(mut b, u, n, tmp) }
+    // The wide branch has room for a null sentinel; no LOAD or
+    // coercion is needed for either equality relation with null.
+    let rhs = if wanted >= 12 && wanted <= 15 && u.tree.nodes[n.b].op is .Null { NIL } else { binary_rhs(mut b, u, n.b) }
+    if fused {
+        let site = b.site(Value { bits: u.keys[left.b].bits })
+        b.emit_raw(JFGET | (wanted << 24), object | (site << 8), NIL, rhs)
+        b.call_positions.push((b.here(), left.pos))
+    } else { b.emit_raw(JFCMP | (wanted << 24), lhs, NIL, rhs) }
     b.next = saved
     to.push(b.code.len().to_u32() - 2)
 }
