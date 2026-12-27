@@ -10,7 +10,7 @@ export NODE_ENV=production BIN
 node prof.mjs
 for f in out/*.data; do
   echo "=== $f"
-  perf report -i "$f" --no-children --sort comm,dso --stdio 2>/dev/null | grep -v '^#' | head -12
-  perf report -i "$f" --comm blood-browser --no-children --sort symbol --stdio 2>/dev/null | grep -v '^#' | grep -v '^$' | head -90
+  timeout 200 perf report --no-inline -g none -i "$f" --no-children --sort comm,dso --stdio 2>/dev/null | grep -v '^#' | head -12
+  timeout 200 perf report --no-inline -g none -i "$f" --comm blood-browser --no-children --sort symbol --stdio 2>/dev/null | grep -v '^#' | grep -v '^$' | head -90
 done
 rm -f out/*.data.old

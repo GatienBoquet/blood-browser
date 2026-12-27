@@ -26,7 +26,7 @@ const cases = {
 };
 for (const [name, [n, run]] of Object.entries(cases)) {
   for (let i = 0; i < 5; i++) await run(i);
-  const perf = spawn('perf', ['record', '-a', '-F', '4000', '-g', '--call-graph', 'fp', '-o', `out/${name}.data`], { stdio: 'ignore' });
+  const perf = spawn('perf', ['record', '-a', '-F', '4000', '-o', `out/${name}.data`], { stdio: 'ignore' });
   await new Promise((r) => setTimeout(r, 1000));
   const t = performance.now();
   for (let i = 0; i < n; i++) await run(i);
