@@ -9,7 +9,7 @@ import { chromium } from 'playwright';
 const { App } = await import('./out/ssr.mjs');
 const js = readFileSync('out/app.js');
 // RICH=1: Bootstrap and what table styles usually say, beside the few rules of the benchmark.
-const css = readFileSync('bench.mjs', 'utf8').match(/const css = '([^']*)'/)[1] + (process.env.RICH ? readFileSync('node_modules/bootstrap/dist/css/bootstrap.min.css', 'utf8')
+const css = readFileSync('bench.mjs', 'utf8').match(/const css = '([^']*)'/)[1] + (process.env.RICH ? readFileSync('rich/node_modules/bootstrap/dist/css/bootstrap.min.css', 'utf8')
   + 'tbody>tr:nth-of-type(odd)>*{background:#f8f8f8}tbody tr:last-child td{border-bottom:0}td:first-child .tag,tr:first-child td{font-weight:600}tr:hover td{color:#111}' : '');
 const html = [1, 2, 3, 4].map((n) => `<!doctype html><title>${n}</title><link rel=stylesheet href=/app.css><body data-page=${n}><div id=root>${renderToString(createElement(App, { page: String(n) }))}</div><script src=/app.js></script>`);
 const server = createServer((q, r) => {
@@ -38,6 +38,10 @@ const cases = {
   filter: async (i, s) => {
     await s('fill digit', () => page.fill('#filter', String(i % 10))); await s('wait fewer', () => page.waitForSelector('#count:not(:text("300 rows"))'));
     await s('fill empty', () => page.fill('#filter', '')); await s('wait all', () => page.waitForSelector('#count:text("300 rows")'));
+  },
+  dialog: async (i, s) => {
+    await s('click open', () => page.click('#open')); await s('fill mail', () => page.fill('#mail', `a${i}@b.c`));
+    await s('click save', () => page.click('#save')); await s('wait sent', () => page.waitForSelector(`#sent:text("a${i}@b.c")`));
   },
   'filter by script': async (i, s) => {
     const set = (v) => page.evaluate((v) => new Promise((done) => {
