@@ -151,7 +151,10 @@ priv fn rand_edit(mut r: Dice, mut d: dom.Document, mut made: Vec<base.NodeId>) 
             if text.is_some() { d.set_text(text, r.pick(["", "y", "z"])) }
             let c = d.at(n).first
             while c.is_some() && !(d.at(c).kind is .Element) { c = d.at(c).next }
-            if c.is_some() && r.roll(2) == 0 { d.remove(c) } else { d.append(n, rand_node(mut r, mut d, mut made)) }
+            if c.is_some() && r.roll(2) == 0 { d.remove(c); return }
+            let more = rand_node(mut r, mut d, mut made)
+            if d.at(more).kind is .Element && r.roll(2) == 0 { d.set_attr(more, base.atom.SLOT, "s") }
+            d.append(n, more)
         }
         _ => {
             let c = d.at(n).first
@@ -225,15 +228,18 @@ priv fn restyle_case(seed: u64) -> str {
                 let c = rand_node(mut r, mut d, mut made)
                 d.append(root, c)
             }
-            if r.roll(2) == 0 {
-                // One that surely shows children of the host, and a text among those.
+            let slotted = r.roll(2) == 0
+            if slotted {
+                // A slot that children of the host can come to, and a text beside those.
                 let slot = d.create_element("slot")
+                d.set_attr(slot, base.atom.NAME, "s")
                 made.push(slot)
                 d.append(root, slot)
                 let text = d.create_text("x")
                 d.append(host, text)
             }
             inner = rand_sheet(mut r, true)
+            if slotted { inner.push("slot:has-slotted { ${r.pick(["width:41px", "height:42px", "order:43"])} }\n") }
             let sh = parse_sheet(inner, "")
             sh.in_tree(root)
             sheets.push(move sh)
