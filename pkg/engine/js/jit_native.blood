@@ -92,13 +92,36 @@ pub fn Runtime.eval_native(mut rt: Runtime, source: str, name: str,
                 if !v.is_empty() { return v }
                 let wanted = std.mem.replace(mut rt.jit.wanted, NIL)
                 if wanted != NIL { jit_compile(mut rt, wanted, place); continue }
-                let last = rt.frames.len() - 1
-                let pc = jit_run(mut rt, rt.frames[last].pc, run)
-                let inner = rt.frames.len() - 1
-                rt.frames[inner].pc = pc
-                mode = 2
+                mode = run_native(mut rt, depth, run)
             }
         }
     }
     UNDEFINED
+}
+
+/// Run native code from the innermost frame's `pc` as far as it goes, and answer how `dispatch` should go on.
+@inline(never)
+priv fn run_native(mut rt: Runtime, entry: u64,
+    run: (u64, mut JitContext, mut [Value], mut [u64], mut [Site], mut [JitFrame], [JitFunc]) -> () from {}) -> u8 {
+    let last = rt.frames.len() - 1
+    let pc = rt.frames[last].pc
+    loop {
+        pc = jit_run(mut rt, pc, run)
+        let fi = rt.frames.len() - 1
+        // Native code can't return from the frame it began in. When its caller has native code too, that needs no more than
+        // this: the short way of RET in `dispatch`.
+        let ins = rt.code[pc]
+        let frame = rt.frames[fi]
+        if ins & 127 != RET || frame.flags != 0 || frame.window != NIL || fi <= entry || rt.handlers.len() != frame.handler {
+            rt.frames[fi].pc = pc
+            return 2
+        }
+        rt.stack[frame.dst] = rt.stack[frame.base + (if ins & 128 != 0 { rt.code[pc + 1] } else { (ins >> 8) & 255 })]
+        rt.top = frame.base
+        rt.frames.truncate(fi)
+        rt.realm = rt.frames[fi - 1].realm
+        pc = rt.frames[fi - 1].pc
+        if rt.jit.entries[pc] == 0 { return 1 }
+    }
+    1
 }
