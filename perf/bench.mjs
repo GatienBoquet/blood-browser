@@ -27,8 +27,9 @@ const base = `http://127.0.0.1:${server.address().port}`;
 const stock = readdirSync(join(here, 'node_modules/@context-dot-dev')).find((n) => /linux/.test(n));
 const program = { stock: join(here, 'node_modules/@context-dot-dev', stock, 'bin/blood-browser'), new: process.env.NEW ?? join(here, 'new/bin/blood-browser') };
 // "option" is the program "new" with more arguments: OPTION_ARGS='--some-switch' node perf/bench.mjs chromium stock new option
+// "chromium-free" is Chromium with its own --disable-frame-rate-limit, for options that change the frame rate.
 program.option = program.new;
-const more = { option: (process.env.OPTION_ARGS ?? '').split(' ').filter(Boolean) };
+const more = { 'chromium-free': ['--disable-frame-rate-limit'], option: (process.env.OPTION_ARGS ?? '').split(' ').filter(Boolean) };
 const kinds = process.argv.slice(2);
 const rounds = Number(process.env.ROUNDS ?? 5), loops = Number(process.env.LOOPS ?? 20);
 
@@ -41,8 +42,8 @@ function cpu(root) {
 }
 const children = () => readdirSync('/proc').filter((p) => /^\d+$/.test(p)).filter((p) => { try { const s = readFileSync(`/proc/${p}/stat`, 'utf8'); return +s.slice(s.lastIndexOf(')') + 2).split(' ')[1] === process.pid; } catch { return false; } }).map(Number);
 async function open(kind) {
-  if (kind === 'chromium') { // launch(), as tests do: launchServer() would add a hop that the others don't have
-    const before = children(); const browser = await chromium.launch(); const pid = children().find((p) => !before.includes(p));
+  if (kind.startsWith('chromium')) { // launch(), as tests do: launchServer() would add a hop that the others don't have
+    const before = children(); const browser = await chromium.launch({ args: more[kind] ?? [] }); const pid = children().find((p) => !before.includes(p));
     return { browser, pid, close: () => {} };
   }
   const port = 20000 + Math.floor(Math.random() * 20000);
