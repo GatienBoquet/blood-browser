@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
       - if: matrix.side == 'before'
-        run: git checkout -q a68af48
+        run: git checkout -q a68af48 # build 3, before the first batch of interpreter work
       - run: packaging/ci/provision-compiler-memory.sh
       - run: |
           sudo apt-get update -qq
@@ -31,6 +31,14 @@ jobs:
           mkdir -p out
           time bash tests/test262/full.sh out/262 || true
           test -s out/262/combined.json
+          # Cases that differed by the time limit in run 52079898935: alone, five times.
+          for i in 1 2 3 4 5; do
+            python3 tests/test262/run.py --no-build --full --jobs 1 --batch 1 --report out/alone-$i.json \
+              intl402/Temporal/ZonedDateTime/prototype/getTimeZoneTransition/transition-at-instant-boundaries.js \
+              intl402/Intl/supportedValuesOf/currencies-accepted-by-DisplayNames.js \
+              staging/sm/Array/toSpliced-dense.js staging/sm/TypedArray/sort_large_countingsort.js > /dev/null || true
+            python3 -c "import json; r=json.load(open('out/alone-$i.json')); print('ALONE', dict(r['directories']['.']), [f[:3] for f in r['failures']])"
+          done
       - uses: actions/upload-artifact@v7
         with: { name: "${{ matrix.side }}", path: out/262/combined.json }
   compare:
