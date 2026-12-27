@@ -39,3 +39,5 @@ jobs:
       - run: node tests/smoke/smoke.mjs perf/new/bin/blood-browser --js
         continue-on-error: true
       - run: NODE_ENV=production node perf/bench.mjs chromium stock new
+      - run: bash perf/after.sh
+        if: always()
