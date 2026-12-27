@@ -4,11 +4,10 @@ set -u
 cd "$(dirname "$0")"
 sudo apt-get install -y -qq strace > /dev/null 2>&1
 export NODE_ENV=production
+npm install --silent --no-save @fontsource/inter@5.2.6 && cp node_modules/@fontsource/inter/files/inter-latin-400-normal.woff2 out/f.woff2
 node nav.mjs chromium stock
-for c in "goto /react until ready" "popup" "goto /images" "goto /fetch until done"; do
-  f=out/$(echo "$c" | tr -c 'a-z\n' _)
-  TRACE=1 N=3 ONLY="$c" DEBUG=pw:protocol node nav.mjs stock 2> $f.protocol
-  N=3 ONLY="$c" STRACE=$f.strace node nav.mjs stock > /dev/null
-  echo "== $c"; sed -n '/=== round 2/,$p' $f.protocol | sed 's/pw:protocol//' | cut -c12-150 | head -90
+for c in "popup"; do
+  TRACE=1 N=40 ONLY="$c" DEBUG=pw:protocol node nav.mjs stock 2> out/popup.protocol
+  echo "== $c"; tail -40 out/popup.protocol | sed 's/pw:protocol//' | cut -c12-400
 done
 true
