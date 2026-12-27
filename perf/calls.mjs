@@ -65,7 +65,7 @@ if (!isMainThread) {
           const m = back ? null : buf.subarray(o, o + 4); if (!back) o += 4; if (buf.length < o + len) break;
           const d = Buffer.from(buf.subarray(o, o + len)); if (m) for (let k = 0; k < d.length; k++) d[k] ^= m[k & 3];
           buf = buf.subarray(o + len); let j; try { j = JSON.parse(d); } catch { continue; }
-          if (!back) { if (!open.size) since = at; open.set(j.id, [j.method, at, JSON.stringify(j.params).slice(-260)]); s.sent++; }
+          if (!back) { if (!open.size) since = at; open.set(j.id, [j.method, at, (JSON.stringify(j.params) ?? "").slice(-260)]); s.sent++; }
           else { s.got++; s.bytes += len; if (j.id && open.has(j.id)) { const [name, a] = open.get(j.id); (s.by[name] ??= []).push(at - a); if (at - a > 2 && i === 24) s.slow.push(`${(at - a).toFixed(1)} ${name} ${open.get(j.id)[2]}`); open.delete(j.id); if (!open.size) wait += at - since; } }
         }
         if (back) rx = buf; else tx = buf;
