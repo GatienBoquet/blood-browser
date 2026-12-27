@@ -22,14 +22,15 @@ const cpu = (root) => { const f = stat(root); return (+f[11] + +f[12] + +f[13] +
 const size = (p, k) => { try { return Math.round(+new RegExp(`${k}:\\s+(\\d+)`).exec(readFileSync(`/proc/${p}/status`, 'utf8'))[1] / 1024); } catch { return 0; } };
 const median = (l) => [...l].sort((a, b) => a - b)[l.length >> 1];
 const kinds = process.argv.slice(2);
-for (const what of ['small', 'app', 'big']) for (const program of [...kinds, ...kinds]) {
+const whats = (process.env.WHAT ?? 'small app big').split(' '), modes = process.env.SAME ? [false] : [false, true];
+for (const what of whats) for (const program of [...kinds, ...kinds]) {
   const port = 20000 + Math.floor(Math.random() * 20000);
   const p = spawn(program, ['serve', '--cdp', '--port', String(port)], { stdio: 'ignore' });
   for (;;) { try { await fetch(`http://127.0.0.1:${port}/json/version`); break; } catch { await new Promise((r) => setTimeout(r, 5)); } }
   const b = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
   const visit = async (page) => { await page.goto(`${base}/${what}`); if (what === 'small') await page.click('button'); else await page.waitForSelector('[data-ready=true]'); };
   const line = [];
-  for (const fresh of [false, true]) {
+  for (const fresh of modes) {
     const kept = fresh ? null : await (await b.newContext()).newPage();
     const ms = [], pids = new Set(); let c = 0, peak = 0, idle = 0;
     for (let i = 0; i < 43; i++) {

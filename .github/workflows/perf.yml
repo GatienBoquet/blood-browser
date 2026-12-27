@@ -7,6 +7,9 @@ on:
     branches: ['perf/**']
 permissions:
   contents: read
+  actions: read
+env:
+  GH_TOKEN: ${{ github.token }}
 concurrency:
   group: perf-${{ github.ref }}
   cancel-in-progress: true
@@ -34,7 +37,7 @@ jobs:
           echo "BLOOD_SYSROOT=$(packaging/glibc/sysroot.sh x64 "$RUNNER_TEMP/sysroot")" >> "$GITHUB_ENV"
           echo "BLOOD_CC=$PWD/packaging/glibc/clang" >> "$GITHUB_ENV"
       # Without the compiler's store, which nobody reads again here: 8 minutes instead of more than 24.
-      - run: export BLOOD_QUERY_V2_COLD=1; time ./install.sh build --prefix "$PWD/perf/new"
+      - run: export BLOOD_QUERY_V2_COLD=1 BLOOD_KEEP_SYMS=1; time ./install.sh build --prefix "$PWD/perf/new"
       - uses: actions/upload-artifact@v7
         with: { name: blood-browser, path: perf/new/bin/blood-browser }
       - run: bash perf/setup.sh
