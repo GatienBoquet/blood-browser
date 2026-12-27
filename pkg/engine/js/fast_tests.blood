@@ -676,3 +676,16 @@ test "constructors size instances for the names they set, whatever happens to th
     source.push("} let o=new Big; o=new Big; Object.keys(o).length+':'+o.p0+':'+o.p119+':'+o.p120+':'+o.p199")
     verify_script(source, "200:0:119:120:199")?
 }
+
+test "sequences and operands kept in place evaluate in order" {
+    verify_script("""
+        let log=[]; function out(x){log.push(x);return x}
+        function f(a,b){
+            a.n+(out(1),b);
+            let r=a.n+(out(2),out(3),b), t=(r+=1,a.n=a.m=r,a.n++,a.k?1:2);
+            if(out(4),a.n&1)r+='odd';else r+='even'; if((r+='!',t)===2)r+=t;
+            a.n=a?(a={n:7},a.n):0; a.n|=8; a.n-=(b=3,b); return [r,t,a.n,a.m,b].join('|')
+        }
+        let o={n:1}; f(o,5)+' '+[o.n,o.m,log.join('')].join()
+        """, "7even!2|2|12||3 7,7,1234")?
+}
