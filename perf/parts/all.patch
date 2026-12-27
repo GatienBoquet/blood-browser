@@ -1,0 +1,633 @@
+diff --git a/pkg/engine/js/bytecode.blood b/pkg/engine/js/bytecode.blood
+index 4908ef1..64bd976 100644
+--- a/pkg/engine/js/bytecode.blood
++++ b/pkg/engine/js/bytecode.blood
+@@ -299,6 +299,8 @@ struct Builder {
+     tries: u32 = 0
+     optional: Vec<u32> = []
+     loops: Vec<Target> = []
++    /// Where `effect` leaves values that nobody wants.
++    sink: u32 = 0
+     aliases: Vec<(u32, u32)> = []
+     next: u32 = 5
+     high: u32 = 5
+@@ -396,7 +398,9 @@ priv const READ_AT: u32 = 92
+ priv const WRITE_AT: u32 = 93
+ priv const WITH_THIS: u32 = 94
+ priv const PARAMETERS_DONE: u32 = 95
+-priv const SUPER_BASE: u32 = 123
++priv const SUPER_BASE: u32 = 134
++/// BARE_CALL of a captured variable: c holds the arguments' number, the levels out and the slot, from the low byte up.
++priv const CALL_SCOPED: u32 = 123
+ priv const INIT_INSTANCE: u32 = 124
+ priv const DIRECT_LIST: u32 = 125
+ priv const ENUM_NEXT: u32 = 113
+@@ -454,6 +458,12 @@ priv fn compile(mut rt: Runtime, number: u32) fails { Throw } {
+         while prefix < 8 && prefix < b.code.len() &&
+             b.code[prefix] == (ARG | ((prefix + 5) << 8) | (prefix << 16)) { prefix += 1 }
+         rt.funcs[number].prefix = prefix.to_u8()
++        rt.funcs[number].body = prefix.to_u8()
++        // Variables right behind the parameters, that begin as undefined.
++        if prefix < b.code.len() && b.code[prefix] & 0xFF00_FFFF == (CLEAR | ((prefix + 5) << 8)) {
++            rt.funcs[number].cleared = (b.code[prefix] >> 16).to_u8()
++            rt.funcs[number].body += 1
++        }
+         if rt.funcs[number].leaf == 0 {
+             rt.funcs[number].expression = summarize(b.code, prefix, ast.kind is .Arrow, b.site_base)
+             if prefix == ast.arity && rt.funcs[number].expression.op == 0 {
+@@ -602,11 +612,30 @@ priv fn compile_body(mut b: Builder, u: Unit, index: u32) {
+     } else { NIL }
+     let scope = if index == 0 { 0 } else { f.scope }
+     let module = index == 0 && u.tree.is_module
++    // Plain parameters come first, in registers one after the other: a call puts them there itself.
++    let given: Vec<u32> = []
++    if index != 0 && f.simple_params {
++        for param in u.tree.list(f.params) {
++            let n = u.tree.nodes[param]
++            let binding = if n.op is .Ident { u.tree.refs[n.b].binding } else { NIL }
++            if binding == NIL { break }
++            let known = b.locals.lookup(binding) ?? NIL
++            let r = if known == NIL { b.reg() } else { known }
++            if known == NIL && scope != 0 && !u.tree.bindings[binding].captured { b.locals.insert(binding, r) }
++            b.emit(ARG, r, given.len().to_u32(), 0)
++            given.push(r)
++        }
++    }
+     if !module { enter_scope(mut b, u, scope) }
+     if index != 0 {
+         let i: u32 = 0
+         for param in u.tree.list(f.params) {
+             let n = u.tree.nodes[param]
++            if i.to_u64() < given.len() {
++                if !b.locals.contains(u.tree.refs[n.b].binding) { pattern(mut b, u, param, given[i], true) }
++                i += 1
++                continue
++            }
+             if n.op is .Ident && b.locals.lookup(u.tree.refs[n.b].binding) is .Some(dst) {
+                 b.emit(ARG, dst, i, 0)
+                 i += 1
+@@ -632,9 +661,9 @@ priv fn compile_body(mut b: Builder, u: Unit, index: u32) {
+         expr(mut b, u, f.body, 0)
+     } else {
+         statements(mut b, u, if index == 0 { u.tree.body } else { f.body })
+-        if index != 0 || module { b.load(0, UNDEFINED) }
++        if index != 0 || module { b.emit(RET, 0, constant_return(UNDEFINED), 0) }
+     }
+-    b.emit(RET, 0, 0, 0)
++    if f.expr_body || !(index != 0 || module) { b.emit(RET, 0, 0, 0) }
+     if reject != NIL {
+         b.patch(reject)
+         b.emit(REJECT_ASYNC, 0, 0, 0)
+@@ -656,6 +685,13 @@ priv fn clear(mut b: Builder, r: u32, how: u32) {
+     b.cleared = b.code.len()
+ }
+ 
++/// Operand b of a `RET` that returns undefined, null, false or true, and not register a.
++/// A string that isn't made yet has the same tag, so ask for the four by name.
++priv fn constant_return(v: Value) -> u32 { if v == UNDEFINED || v == NULL || v == FALSE || v == TRUE { v.ix() + 1 } else { 0 } }
++
++/// Statements of a script have a value, which `eval` returns. Those of functions don't.
++priv fn no_completion(mut b: Builder) { if b.script { b.load(0, UNDEFINED) } }
++
+ priv fn enter_scope(mut b: Builder, u: Unit, scope: u32) {
+     if scope == NIL { return }
+     let s = u.tree.scopes[scope]
+@@ -678,6 +714,7 @@ priv fn enter_scope(mut b: Builder, u: Unit, scope: u32) {
+         let binding = u.tree.bindings[ix]
+         let kind = binding.kind
+         if s.kind is .Eval && !u.tree.strict && (kind is .Var | .Function) { continue }
++        if kind is .Param && b.locals.contains(ix) { continue }
+         let heap = scope == 0 || binding.captured
+         // The new scope holds undefined, or nothing where it can't be read yet.
+         if heap && fixed && match kind {
+@@ -1032,7 +1069,10 @@ priv fn expr(mut b: Builder, u: Unit, id: u32, dst: u32) {
+                 b.patch(k)
+             }
+         }
+-        .Seq => { for x in u.tree.list(n.a) { expr(mut b, u, x, dst) } }
++        .Seq => {
++            let parts = u.tree.list(n.a)
++            for i in 0..parts.len() { if b.script || i + 1 == parts.len() { expr(mut b, u, parts[i], dst) } else { effect_into(mut b, u, parts[i], dst) } }
++        }
+         .Function | .Arrow => b.emit(CLOSURE, dst, b.first + n.a, 0)
+         .Class => compile_class(mut b, u, n.a, dst, NIL)
+         .SuperCall => {
+@@ -1105,7 +1145,7 @@ priv fn assignment(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) {
+         pattern(mut b, u, n.a, dst, false)
+         return
+     }
+-    let p = place(mut b, u, n.a)
++    let p = if u.tree.nodes[n.a].op is .Member && (n.op is .Update || preserves_locals(u, n.b, 12)) { direct_place(mut b, u, n.a) } else { place(mut b, u, n.a) }
+     if n.op is .Assign {
+         expr(mut b, u, n.b, dst)
+         infer_binding_name(mut b, u, n.a, n.b, dst)
+@@ -1140,6 +1180,7 @@ priv fn call_expr(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) {
+     let this = b.reg()
+     let callee = u.tree.nodes[n.a]
+     let bare = false
++    let captured = NIL
+     if callee.op is .Chain && (u.tree.nodes[callee.a].op is .Member | .Index | .Private) {
+         let start = b.optional.len()
+         let p = place(mut b, u, callee.a)
+@@ -1186,7 +1227,19 @@ priv fn call_expr(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) {
+         b.emit(if p.op == READ_AT { WITH_THIS } else { MOV }, this, p.base, 0)
+         b.next = this + 1
+     } else {
++        let before = b.code.len()
++        let positions = b.call_positions.len()
+         expr(mut b, u, n.a, f)
++        if n.op is .Call && callee.op is .Ident && n.flags & (js.ast.F_EVAL | js.ast.F_OPTIONAL) == 0 && b.code.len() == before + 1 && b.code[before] & 255 == SCOPED && u.tree.list(n.b).len() < 256 {
++            // Registers and constants can wait until the function has been read: one instruction for both.
++            let plain = true
++            for x in u.tree.list(n.b) { if local_read(b, u, u.tree.nodes[x]) == NIL && constant_value(u, x).is_empty() { plain = false; break } }
++            if plain {
++                captured = ((b.code[before] >> 16 & 255) << 8) | (b.code[before] >> 24 << 16)
++                b.code.truncate(before)
++                b.call_positions.truncate(positions)
++            }
++        }
+         bare = n.op is .Call && n.flags & js.ast.F_EVAL == 0
+         if !bare { b.load(this, UNDEFINED) }
+     }
+@@ -1217,10 +1270,21 @@ priv fn call_expr(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) {
+         array_items(mut b, u, n.b, list)
+         b.emit(if n.op is .New { NEW_LIST } else if n.flags & js.ast.F_EVAL != 0 { DIRECT_LIST } else { CALL_LIST }, dst, f, list)
+     } else {
++        let before = NIL
+         for x in u.tree.list(n.b) {
+             let arg = b.reg()
++            // One instruction for two variables next to each other.
++            let from = local_read(b, u, u.tree.nodes[x])
++            if from != NIL && before != NIL && from != 0 && (from | arg) < 256 {
++                let at = b.code.len() - 1
++                b.code[at] |= from << 24
++                before = NIL
++                continue
++            }
+             expr(mut b, u, x, arg)
++            before = if from != NIL && (from | arg) < 256 { from } else { NIL }
+         }
++        if captured != NIL { b.emit(CALL_SCOPED, dst, f, captured | u.tree.list(n.b).len().to_u32()); return }
+         b.emit(if n.op is .New { NEW } else if n.flags & js.ast.F_EVAL != 0 { DIRECT } else if bare { BARE_CALL } else { CALL }, dst, f, u.tree.list(n.b).len().to_u32())
+     }
+ }
+@@ -1431,7 +1495,7 @@ priv fn stmt(mut b: Builder, u: Unit, id: u32) {
+             loop {
+                 b.next = saved
+                 let r = b.reg()
+-                if b.script { b.load(0, UNDEFINED) }
++                no_completion(mut b)
+                 let other: Vec<u32> = []
+                 branch(mut b, u, at.a, r, false, mut other)
+                 stmt(mut b, u, at.b)
+@@ -1444,6 +1508,9 @@ priv fn stmt(mut b: Builder, u: Unit, id: u32) {
+             }
+             for end in ends { b.patch(end) }
+         }
++        .Return if !b.resumable && n.a != NIL && constant_return(constant_value(u, n.a)) != 0 => {
++            b.emit(RET, 0, constant_return(constant_value(u, n.a)), 0)
++        }
+         .Return | .Throw => {
+             let r = if n.a == NIL || b.async_gen { NIL } else { local_read(b, u, u.tree.nodes[n.a]) }
+             if r == NIL {
+@@ -1460,7 +1527,7 @@ priv fn stmt(mut b: Builder, u: Unit, id: u32) {
+             let r = b.reg()
+             expr(mut b, u, n.a, r)
+             b.emit(DYNAMIC, 1, r, 0)
+-            b.load(0, UNDEFINED)
++            no_completion(mut b)
+             b.scopes += 1
+             b.envs.push(NIL)
+             stmt(mut b, u, n.b)
+@@ -1529,7 +1596,7 @@ priv fn try_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
+     }
+     let outer = if n.c != NIL { b.tries += 1; b.jump(FINALLY, r) } else { NIL }
+     let handler = if n.b != NIL { b.tries += 1; b.jump(TRY, r) } else { NIL }
+-    b.load(0, UNDEFINED)
++    no_completion(mut b)
+     stmt(mut b, u, n.a)
+     if n.b != NIL {
+         b.tries -= 1
+@@ -1539,7 +1606,7 @@ priv fn try_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
+         let c = u.tree.nodes[n.b]
+         enter_scope(mut b, u, c.c)
+         if c.a != NIL { pattern(mut b, u, c.a, r, true) }
+-        b.load(0, UNDEFINED)
++        no_completion(mut b)
+         stmt(mut b, u, c.b)
+         leave_scope(mut b, u, c.c)
+         b.patch(end)
+@@ -1550,7 +1617,7 @@ priv fn try_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
+         b.emit(MOV, r, 0, 0)
+         b.load(r + 1, UNDEFINED)
+         b.patch(outer)
+-        b.load(0, UNDEFINED)
++        no_completion(mut b)
+         stmt(mut b, u, n.c)
+         b.emit(RESUME, r, 0, 0)
+     }
+@@ -1599,7 +1666,7 @@ priv fn finish_target(mut b: Builder) {
+ priv fn switch_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
+     let value = b.reg()
+     expr(mut b, u, n.a, value)
+-    b.load(0, UNDEFINED)
++    no_completion(mut b)
+     enter_scope(mut b, u, n.c)
+     hoist(mut b, u, n.c)
+     push_target(mut b, NIL, false)
+@@ -1724,7 +1791,7 @@ priv fn loop_stmt(mut b: Builder, u: Unit, n: js.ast.Node, label: u32) {
+         body = n.a
+         cond = n.b
+     }
+-    b.load(0, UNDEFINED)
++    no_completion(mut b)
+     let start = b.here()
+     let end = NIL
+     let ends: Vec<u32> = []
+@@ -1938,6 +2005,12 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
+             // Only equality has an opposite: with NaN neither `<` nor `>=` holds.
+             let relation = if when { op ^ 1 } else { op }
+             let saved = b.next
++            let bits = u.tree.nodes[n.a]
++            let zero = constant_value(u, n.b)
++            if op <= 15 && bits.op is .Binary && bits.flags & 31 == 9 && zero.is_int() && zero.as_int() == 0 {
++                bits_test(mut b, u, bits, tmp, match relation { 12 => 10, 13 => 9, 14 => 6, _ => 5 }, mut to)
++                return
++            }
+             let lhs = binary_left(mut b, u, n, tmp)
+             // The wide branch has room for a null sentinel; no LOAD or
+             // coercion is needed for either equality relation with null.
+@@ -1947,6 +2020,13 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
+             to.push(b.code.len().to_u32() - 2)
+             return
+         }
++        .Binary if op == 9 => { bits_test(mut b, u, n, tmp, if when { 10 } else { 9 }, mut to); return }
++        .Seq if !b.script => {
++            let parts = u.tree.list(n.a)
++            for i in 0..parts.len() - 1 { effect_into(mut b, u, parts[i], tmp) }
++            branch(mut b, u, parts[parts.len() - 1], tmp, when, mut to)
++            return
++        }
+         _ => {}
+     }
+     let from = local_read(b, u, n)
+@@ -1954,6 +2034,16 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
+     to.push(b.jump(if when { JT } else { JF }, from))
+ }
+ 
++/// Jump unless `x & y`, the node `n`, is what `wanted` says: 9 truthy, 10 falsy, 5 `!== 0`, 6 `=== 0`.
++priv fn bits_test(mut b: Builder, u: Unit, n: js.ast.Node, tmp: u32, wanted: u32, mut to: Vec<u32>) {
++    let saved = b.next
++    let lhs = binary_left(mut b, u, n, tmp)
++    let rhs = binary_rhs(mut b, u, n.b)
++    b.emit_raw(JFCMP | (wanted << 24), lhs, NIL, rhs)
++    b.next = saved
++    to.push(b.code.len().to_u32() - 2)
++}
++
+ /// Evaluate into the register of a variable, if that can be done without touching it before the end:
+ /// the expression may still read the old value, or throw.
+ priv fn into_local(mut b: Builder, u: Unit, id: u32, local: u32) -> bool {
+@@ -1969,11 +2059,43 @@ priv fn into_local(mut b: Builder, u: Unit, id: u32, local: u32) -> bool {
+             b.emit_raw(BIN + (n.flags.to_u32() & 31), local, lhs, rhs)
+         }
+         .Object => { return record_literal(mut b, u, n.a, local) }
++        .Paren => { return into_local(mut b, u, n.a, local) }
++        .Unary => {
++            let known = constant_value(u, id)
++            if !known.is_empty() { b.load(local, known); return true }
++            // `!` and `typeof` can't throw, so the operand may wait in the variable itself.
++            let flag = n.flags.to_u32() & 7
++            if flag != 2 && !(flag == 4 && !(u.tree.nodes[n.a].op is .Ident)) { return false }
++            let from = local_read(b, u, u.tree.nodes[n.a])
++            if from == NIL {
++                if !into_local(mut b, u, n.a, local) { return false }
++                from = local
++            }
++            b.emit(UN, local, from, flag)
++        }
++        .Cond => {
++            let tmp = b.reg()
++            let other: Vec<u32> = []
++            branch(mut b, u, n.a, tmp, false, mut other)
++            if !into_local(mut b, u, n.b, local) { expr(mut b, u, n.b, tmp); b.emit(MOV, local, tmp, 0) }
++            let end = b.jump(JMP, 0)
++            for j in other { b.patch(j) }
++            if !into_local(mut b, u, n.c, local) { expr(mut b, u, n.c, tmp); b.emit(MOV, local, tmp, 0) }
++            b.patch(end)
++        }
+         _ => { return false }
+     }
+     true
+ }
+ 
++/// `effect` in the middle of an expression, where register 0 may hold a part of it: `free` holds nothing yet.
++priv fn effect_into(mut b: Builder, u: Unit, id: u32, free: u32) {
++    let before = b.sink
++    b.sink = free
++    effect(mut b, u, id)
++    b.sink = before
++}
++
+ /// An expression whose value nobody wants.
+ priv fn effect(mut b: Builder, u: Unit, id: u32) {
+     if !b.error.is_empty() { return }
+@@ -2005,9 +2127,9 @@ priv fn effect(mut b: Builder, u: Unit, id: u32) {
+         .Assign if u.tree.nodes[n.a].op is .Ident => {
+             let r = mutable_local(b, u, u.tree.nodes[n.a])
+             if r != NIL && into_local(mut b, u, n.b, r) { infer_binding_name(mut b, u, n.a, n.b, r) }
+-            else { expr(mut b, u, id, 0) }
++            else { expr(mut b, u, id, b.sink) }
+         }
+-        _ => { if !discarded(mut b, u, id) { expr(mut b, u, id, 0) } }
++        _ => { if !discarded(mut b, u, id) { expr(mut b, u, id, b.sink) } }
+     }
+     b.next = saved
+     b.depth -= 1
+@@ -2136,7 +2258,15 @@ priv fn preserves_locals(u: Unit, id: u32, budget: u32) -> bool {
+         }
+         return true
+     }
+-    if n.op is .Binary | .Index {
++    if n.op is .Binary | .Index | .And | .Or | .Coalesce {
++        return preserves_locals(u, n.a, budget - 1) && preserves_locals(u, n.b, budget - 1)
++    }
++    if n.op is .Unary { return preserves_locals(u, n.a, budget - 1) }
++    if n.op is .Cond {
++        return preserves_locals(u, n.a, budget - 1) && preserves_locals(u, n.b, budget - 1) && preserves_locals(u, n.c, budget - 1)
++    }
++    // `a.x = a.y = v` writes properties only.
++    if n.op is .Assign && (u.tree.nodes[n.a].op is .Member | .Index) {
+         return preserves_locals(u, n.a, budget - 1) && preserves_locals(u, n.b, budget - 1)
+     }
+     false
+@@ -2159,12 +2289,12 @@ priv fn discarded(mut b: Builder, u: Unit, id: u32) -> bool {
+             b.emit(STEP_LOCAL, r, 0, if n.flags & js.ast.F_DEC == 0 { 0 } else { 1 })
+             return true
+         }
+-        if !preserves_locals(u, n.b, 5) { return false }
++        if !preserves_locals(u, n.b, 12) { return false }
+         let rhs = binary_rhs(mut b, u, n.b)
+         b.emit_raw(BIN + (n.flags.to_u32() & 31), r, r, rhs)
+         return true
+     }
+-    if n.op is .Assign && (u.tree.nodes[n.a].op is .Member | .Index) && preserves_locals(u, n.b, 5) {
++    if n.op is .Assign && (u.tree.nodes[n.a].op is .Member | .Index) && preserves_locals(u, n.b, 12) {
+         let p = direct_place(mut b, u, n.a)
+         let src = local_read(b, u, u.tree.nodes[n.b])
+         if src == NIL {
+@@ -2207,7 +2337,7 @@ priv fn for_await(mut b: Builder, u: Unit, n: js.ast.Node, label: u32) {
+     expr(mut b, u, head.b, value)
+     let async = n.flags & js.ast.F_AWAIT != 0
+     b.emit(if async { ASYNC_ITER } else { ITER }, it, value, 0)
+-    b.load(0, UNDEFINED)
++    no_completion(mut b)
+     let start = b.here()
+     let end = if async {
+         b.emit(ASYNC_NEXT, value, it, 0)
+diff --git a/pkg/engine/js/call.blood b/pkg/engine/js/call.blood
+index b8f5a50..4fafc91 100644
+--- a/pkg/engine/js/call.blood
++++ b/pkg/engine/js/call.blood
+@@ -9,6 +9,9 @@ pub struct Func {
+     pub generator: bool, pub async_fn: bool
+     /// Initial contiguous ARG instructions that frame setup can copy directly.
+     pub prefix: u8 = 0
++    /// Registers behind those that it makes undefined, and the instructions that both stand for.
++    pub cleared: u8 = 0
++    pub body: u8 = 0
+     pub leaf: u32 = 0
+     pub expression: InlineExpr = InlineExpr {}
+     pub first_site: u32 = 0
+diff --git a/pkg/engine/js/fast_tests.blood b/pkg/engine/js/fast_tests.blood
+index 4b44e02..288ec35 100644
+--- a/pkg/engine/js/fast_tests.blood
++++ b/pkg/engine/js/fast_tests.blood
+@@ -676,3 +676,76 @@ test "constructors size instances for the names they set, whatever happens to th
+     source.push("} let o=new Big; o=new Big; Object.keys(o).length+':'+o.p0+':'+o.p119+':'+o.p120+':'+o.p199")
+     verify_script(source, "200:0:119:120:199")?
+ }
++
++test "parameters come before variables, given or not" {
++    verify_script("""
++        function f(a,b,c){var d=a,b,e;var c=c||7;let k=()=>b+=1;k();return [a,b,c,d,e,arguments.length].join('|')}
++        function g(a,a,b){var x;return [a,b,x].join('|')} function h(a,b){a=5;var c;return arguments[0]+'|'+b+'|'+c}
++        function m(a,b){var a;function b(){return 1}return typeof b+a} function n(a){eval('var q=a+1');return q+a}
++        function* gen(a,b){var c;yield a+'|'+b+'|'+c;c=b;yield c} let it=gen(1);
++        [f(1,2),f(1,2,3,4),g(1,2,3),h(1,2),m(3,4),n(4),it.next().value,it.next().value].join()
++        """, "1|3|7|1||2,1|3|3|1||4,2|3|,5|2|undefined,function3,9,1|undefined|undefined,")?
++}
++
++test "constants returned in one instruction pass finally, constructors, generators and tail calls" {
++    verify_script("""
++        function a(){return null} function b(){return} function c(){return!1} function d(){return!0} function e(){a()} function f(x){'use strict';a();return a(x)}
++        function g(){'use strict';d()} function h(){try{return null}finally{d()}} function i(){try{return!0}finally{return!1}} function* j(){yield 1;return null}
++        class A{constructor(){return void 0}} class B{constructor(){return null}} function k(){return'text'} function l(){return 0}
++        let it=j(); it.next(); [a(),b(),c(),d(),e(),f(),g(),h(),i(),it.next().value,new A instanceof A,new B instanceof B,k(),l()].map(String).join()
++        """, "null,undefined,false,true,undefined,null,undefined,null,false,null,true,true,text,0")?
++    // A script still has the value of its last statement.
++    verify_script("var r=[eval('1;if(0)2'),eval('3;while(0);'),eval('4;switch(1){}'),eval('5;try{}finally{}'),eval('6;try{7}finally{8}')]; r.map(String).join()", "undefined,undefined,undefined,undefined,7")?
++}
++
++test "tests of bits branch like the values they stand for" {
++    verify_script("""
++        function f(x,y){let s='';if(x&y)s+=1;if(!(x&y))s+=2;if(0!==(x&y))s+=3;if((x&y)===0)s+=4;if((x&y)!=0)s+=5;if(0==(x&y))s+=6;
++            if(x&y&&x)s+=7;if(x&y||0===(x&4))s+=8;return s}
++        [[6,3],[4,3],['6',2.5],[NaN,1],[3n,1n],[2n,1n],[{valueOf(){return -1}},1<<31]].map(p=>{try{return f(...p)}catch(e){return e.name}}).join()
++        """, "13578,246,13578,2468,13578,TypeError,13578")?
++}
++
++test "calls of captured functions read the function before anything else runs" {
++    verify_script("""
++        let run=(function(){
++            let g=(a,b,c)=>[a,b,c].join('/'), later;
++            function h(x,y){var u,v; let first=u; u=x; v=g(x,y); g=(a)=>'new'+a; let s=g(y,1)+g(null)+g('t',!0); return [String(first),u,v,s].join()}
++            function early(q){return late(q,1)} let caught; try{early(2)}catch(e){caught=e.name} let late=(m,n)=>m+n;
++            try{later(1)}catch(e){caught+=':'+e.message}
++            return ()=>h(1,2)+' '+caught+' '+early(4)
++        })(); run()
++        """, "undefined,1,1/2/,new2newnullnewt ReferenceError:later is not a function 5")?
++}
++
++test "sequences and operands kept in place evaluate in order" {
++    verify_script("""
++        let log=[]; function out(x){log.push(x);return x}
++        function f(a,b){
++            a.n+(out(1),b);
++            let r=a.n+(out(2),out(3),b), t=(r+=1,a.n=a.m=r,a.n++,a.k?1:2);
++            if(out(4),a.n&1)r+='odd';else r+='even'; if((r+='!',t)===2)r+=t;
++            a.n=a?(a={n:7},a.n):0; a.n|=8; a.n-=(b=3,b); return [r,t,a.n,a.m,b].join('|')
++        }
++        let o={n:1}; f(o,5)+' '+[o.n,o.m,log.join('')].join()
++        """, "7even!2|2|12||3 7,7,1234")?
++}
++
++test "arguments moved in pairs, missing ones and values made in the variable itself" {
++    verify_script("""
++        function show(a,b,c,d,e){return [a,b,c,d,e].map(String).join('')}
++        function f(p,q,r){let s=1; return show(p,q)+show(p,q,r)+show(q,p,s,r)+show(p,1,q,r,s)+show(r,this===undefined,q,p)+show(p,p=9,p,q)}
++        let g=(p,q)=>show(q,p,q); f('a','b','c')+' '+f('a')+' '+g(1)
++        """, "abundefinedundefinedundefinedabcundefinedundefinedba1cundefineda1bc1cfalsebaundefineda99bundefined aundefinedundefinedundefinedundefinedaundefinedundefinedundefinedundefinedundefineda1undefinedundefineda1undefinedundefined1undefinedfalseundefinedaundefineda99undefinedundefined undefined1undefinedundefinedundefined")?
++    verify_script("function a(m,n){return m===0?n+1:n===0?a(m-1,1):a(m-1,a(m,n-1))} function s(x,y){return x<1?y:s(y,x)-s(x-1,y)} a(2,3)", "9")?
++    verify_script("function g(a,b){if(a<1)return b;let c=g(a-1,b);return a>5?g(b,c):c} g(6,3)+g(4,2)", "5")?
++    // The old value stays readable until the new one is there, also when making it throws.
++    verify_script("""
++        function f(x,y){
++            let v=x; v=v?v+1:v-1; let w=!v; w=y?!w:typeof w; let u=(v,y?void 0:null); u=u===null?[v,u]:v>1?-v:v;
++            let k=5; try{k=y?k+1:(()=>{throw 1})()}catch(e){k=k+'!'}
++            let z=y?(x,x):!0; z=(typeof z)+!z; return [v,w,u,k,z].join('|')
++        }
++        f(0,0)+' '+f(3,1)+' '+f(0,1)
++        """, "-1|boolean|-1,|5!|booleanfalse 4|true|-4|6|numberfalse -1|true|-1|6|numbertrue")?
++}
+diff --git a/pkg/engine/js/interpreter.blood b/pkg/engine/js/interpreter.blood
+index 2573d77..32d8761 100644
+--- a/pkg/engine/js/interpreter.blood
++++ b/pkg/engine/js/interpreter.blood
+@@ -204,12 +204,13 @@ priv fn push_frame(mut rt: Runtime, args: u32, argc: u32, target: Value, dst: u3
+         let fields = rt.hidden(f, 3)
+         init_fields(mut rt, this, fields)?
+     }
+-    let copied = std.num.min(info.prefix.to_u32(), argc)
+-    for i in 0u32..copied { rt.stack[base + 5 + i] = rt.stack[args + 2 + i] }
++    let prefix = info.prefix.to_u32()
++    for i in 0u32..prefix { rt.stack[base + 5 + i] = if i < argc { rt.stack[args + 2 + i] } else { UNDEFINED } }
++    for i in prefix..prefix + info.cleared.to_u32() { rt.stack[base + 5 + i] = UNDEFINED }
+     let async = info.async_fn && !info.generator
+     let owner = if async { start_async(mut rt) } else { target }
+     rt.frames.push(Frame {
+-        pc: info.start + copied, base, first_site: info.first_site, func: number, dst, argc, args: args + 2, handler: rt.handlers.len().to_u32()
++        pc: info.start + info.body.to_u32(), base, first_site: info.first_site, func: number, dst, argc, args: args + 2, handler: rt.handlers.len().to_u32()
+         flags: if async { FRAME_RESUMED } else if target.is_object() { FRAME_CONSTRUCT } else { 0 }, realm: rt.realm, new_target: owner
+     })
+     if target.is_object() { rt.frames[rt.frames.len() - 1].caller_realm = caller_realm }
+@@ -305,6 +306,16 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
+                 else if c < RHS_CONST { Value.int((c - 128).to_i32()) }
+                 else if c < 0x8000_0000 { rt.consts[c & ~RHS_CONST] }
+                 else { rt.stack[base + (c & 0x7FFF_FFFF)] }
++            if branch && k < 12 {
++                // The tests of bits that `bits_test` makes.
++                let holds = if x.is_int() && y.is_int() { (x.ix() & y.ix() != 0) == (k & 1 != 0) } else {
++                    rt.frames[fi].pc = pc
++                    let v = binary(mut rt, 9, x, y)?
++                    match k { 5 => v != Value.int(0), 6 => v == Value.int(0), 9 => rt.truthy(v), _ => !rt.truthy(v) }
++                }
++                if !holds { pc = b }
++                continue
++            }
+             let result = EMPTY
+             if x.is_int() && y.is_int() {
+                 let left = x.as_int()
+@@ -433,7 +444,11 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
+                 save_frame(mut rt, frame, frame.new_target, if op == PAUSE { G_YIELD } else { G_DELEGATE }, pc, a, b, c)
+                 return rt.stack[dst]
+             }
+-            MOV => { rt.stack[dst] = rt.stack[base + b] }
++            MOV => {
++                rt.stack[dst] = rt.stack[base + b]
++                // Two arguments of a call at once.
++                if c != 0 { rt.stack[dst + 1] = rt.stack[base + c] }
++            }
+             LOAD => { rt.stack[dst] = rt.consts[b | (c << 8)] }
+             ARG => { rt.stack[dst] = if b < frame.argc { rt.stack[frame.args + b] } else { UNDEFINED } }
+             JMP | JF | JT | JNULL | JDEF | JEMPTY => {
+@@ -721,7 +736,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
+                     fill_site(mut rt, c, o)
+                 }
+             }
+-            CALL | NEW | DIRECT | BARE_CALL | INVOKE => {
++            CALL | NEW | DIRECT | BARE_CALL | CALL_SCOPED | INVOKE => {
+                 rt.frames[fi].pc = pc
+                 if op == INVOKE {
+                     c += frame.first_site
+@@ -737,6 +752,13 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
+                     c = if param == 0 { 0 } else { 1 }
+                     if param != 0 { rt.stack[base + b + 2] = rt.stack[base + param - 1] }
+                 } else if op == BARE_CALL { rt.stack[base + b + 1] = UNDEFINED }
++                else if op == CALL_SCOPED {
++                    let function = Value { bits: rt.heap[env_slot(rt, scope_out(rt, rt.stack[base + 1], (c >> 8) & 255), c >> 16)] }
++                    if function.is_empty() { fail rt.reference_error("Cannot access before initialization") }
++                    rt.stack[base + b] = function
++                    rt.stack[base + b + 1] = UNDEFINED
++                    c &= 255
++                }
+                 rt.fuel -= 1
+                 if rt.fuel <= 0 {
+                     rt.safepoint()
+@@ -789,15 +811,17 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
+                             !rt.funcs[n].async_fn && !rt.funcs[n].generator &&
+                             (rt.funcs[n].kind is .Normal | .Method) &&
+                             (rt.funcs[n].strict || rt.stack[args+1].is_object()) {
+-                            let copied = std.num.min(rt.funcs[n].prefix.to_u32(), c)
++                            let prefix = rt.funcs[n].prefix.to_u32()
++                            let cleared = rt.funcs[n].cleared.to_u32()
+                             rt.stack[top] = UNDEFINED
+                             rt.stack[top+1] = Value { bits: rt.heap[f.ix()+3] }
+                             rt.stack[top+2] = rt.stack[args+1]
+                             rt.stack[top+3] = f
+                             rt.stack[top+4] = UNDEFINED
+-                            for i in 0u32..copied { rt.stack[top+5+i] = rt.stack[args+2+i] }
++                            for i in 0u32..prefix { rt.stack[top+5+i] = if i < c { rt.stack[args+2+i] } else { UNDEFINED } }
++                            for i in prefix..prefix + cleared { rt.stack[top+5+i] = UNDEFINED }
+                             rt.top = end.to_u32()
+-                            frame = Frame { pc:rt.funcs[n].start+copied, base:top,
++                            frame = Frame { pc:rt.funcs[n].start+rt.funcs[n].body.to_u32(), base:top,
+                                 first_site:rt.funcs[n].first_site, func:n, dst, argc:c, args:args+2,
+                                 handler:rt.handlers.len().to_u32(), flags:0, realm:rt.realm, new_target:UNDEFINED }
+                             rt.frames.push(frame)
+@@ -842,6 +866,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
+             }
+             RET | EXIT | RESUME => {
+                 let v = rt.stack[dst]
++                if op == RET && b != 0 { v = Value { bits: (TAG_SPECIAL << 48) | (b - 1).to_u64() } }
+                 if op == RET && frame.flags == 0 && frame.window == NIL &&
+                     fi > entry && rt.handlers.len() == frame.handler {
+                     rt.top = base
+@@ -1433,7 +1458,7 @@ priv fn tail_return(code: [u32], at: u32, result: u32) -> bool {
+     let pc = at
+     for _ in 0..16 {
+         let w = code[pc]
+-        if w & 127 == RET { return (if w & 128 != 0 { code[pc+1] } else { w >> 8 & 255 }) == result }
++        if w & 127 == RET { return if w & 128 != 0 { code[pc+1] == result && code[pc+2] == 0 } else { w >> 8 & 255 == result && w >> 16 & 255 == 0 } }
+         if w & 127 != JMP { break }
+         let next = if w & 128 != 0 { code[pc+2] } else { w >> 16 & 255 }
+         if next <= pc { break }
+diff --git a/pkg/engine/js/scalar.blood b/pkg/engine/js/scalar.blood
+index be9075e..cc8c71e 100644
+--- a/pkg/engine/js/scalar.blood
++++ b/pkg/engine/js/scalar.blood
+@@ -43,7 +43,10 @@ priv fn scalar_copy(mut b: Builder, prefix: u32) -> u32 {
+             i += 3
+         }
+         let k = op
+-        if op == JFCMP { k = Q_CMP + (ins >> 24) }
++        if op == JFCMP {
++            if ins >> 24 < 12 { return NIL }
++            k = Q_CMP + (ins >> 24)
++        }
+         if !scalar_reg(a, b.high) { return NIL }
+         if op == JFCMP || op == JMP {
+             if y < b.origin + i || y >= b.origin + b.code.len().to_u32() { return NIL }
+@@ -70,11 +73,12 @@ priv fn scalar_copy(mut b: Builder, prefix: u32) -> u32 {
+             else if v.is_int() && v.ix() < 256 { y = v.ix() }
+             else { return NIL }
+         } else if op == MOV {
+-            if !scalar_reg(y, b.high) { return NIL }
++            if !scalar_reg(y, b.high) || (z != 0 && (!scalar_reg(z, b.high) || !scalar_reg(a + 1, b.high))) { return NIL }
+         } else if op >= BIN && op <= BIN + 11 {
+             if op == BIN + 3 || op == BIN + 5 || op == BIN + 8 { return NIL }
+             if !scalar_reg(y, b.high) || z > 255 || (z < 128 && !scalar_reg(z, b.high)) { return NIL }
+         } else if op != RET { return NIL }
++        else if y != 0 { k = Q_STOP; y = 0 }
+         words[size] = k | (a << 8) | (y << 16) | (z << 24)
+         size += 1
+     }
+@@ -173,7 +177,7 @@ priv fn scalar_run(code: [u32], args: [Value], stride: u32, limit: u32, deadline
+         } else {
+             match op {
+                 TOP => { slots[a] = Q_FUNCTION }
+-                MOV => { slots[a] = slots[base + b] }
++                MOV => { slots[a] = slots[base + b]; if c != 0 { slots[a + 1] = slots[base + c] } }
+                 LOAD => { slots[a] = b.to_i64() }
+                 JMP => { pc = b }
+                 BARE_CALL => {

@@ -1,0 +1,121 @@
+diff --git a/pkg/engine/js/bytecode.blood b/pkg/engine/js/bytecode.blood
+index 4908ef1..b8bf807 100644
+--- a/pkg/engine/js/bytecode.blood
++++ b/pkg/engine/js/bytecode.blood
+@@ -1217,9 +1217,19 @@ priv fn call_expr(mut b: Builder, u: Unit, n: js.ast.Node, dst: u32) {
+         array_items(mut b, u, n.b, list)
+         b.emit(if n.op is .New { NEW_LIST } else if n.flags & js.ast.F_EVAL != 0 { DIRECT_LIST } else { CALL_LIST }, dst, f, list)
+     } else {
++        let before = NIL
+         for x in u.tree.list(n.b) {
+             let arg = b.reg()
++            // One instruction for two variables next to each other.
++            let from = local_read(b, u, u.tree.nodes[x])
++            if from != NIL && before != NIL && from != 0 && (from | arg) < 256 {
++                let at = b.code.len() - 1
++                b.code[at] |= from << 24
++                before = NIL
++                continue
++            }
+             expr(mut b, u, x, arg)
++            before = if from != NIL && (from | arg) < 256 { from } else { NIL }
+         }
+         b.emit(if n.op is .New { NEW } else if n.flags & js.ast.F_EVAL != 0 { DIRECT } else if bare { BARE_CALL } else { CALL }, dst, f, u.tree.list(n.b).len().to_u32())
+     }
+@@ -1969,6 +1979,30 @@ priv fn into_local(mut b: Builder, u: Unit, id: u32, local: u32) -> bool {
+             b.emit_raw(BIN + (n.flags.to_u32() & 31), local, lhs, rhs)
+         }
+         .Object => { return record_literal(mut b, u, n.a, local) }
++        .Paren => { return into_local(mut b, u, n.a, local) }
++        .Unary => {
++            let known = constant_value(u, id)
++            if !known.is_empty() { b.load(local, known); return true }
++            // `!` and `typeof` can't throw, so the operand may wait in the variable itself.
++            let flag = n.flags.to_u32() & 7
++            if flag != 2 && !(flag == 4 && !(u.tree.nodes[n.a].op is .Ident)) { return false }
++            let from = local_read(b, u, u.tree.nodes[n.a])
++            if from == NIL {
++                if !into_local(mut b, u, n.a, local) { return false }
++                from = local
++            }
++            b.emit(UN, local, from, flag)
++        }
++        .Cond => {
++            let tmp = b.reg()
++            let other: Vec<u32> = []
++            branch(mut b, u, n.a, tmp, false, mut other)
++            if !into_local(mut b, u, n.b, local) { expr(mut b, u, n.b, tmp); b.emit(MOV, local, tmp, 0) }
++            let end = b.jump(JMP, 0)
++            for j in other { b.patch(j) }
++            if !into_local(mut b, u, n.c, local) { expr(mut b, u, n.c, tmp); b.emit(MOV, local, tmp, 0) }
++            b.patch(end)
++        }
+         _ => { return false }
+     }
+     true
+diff --git a/pkg/engine/js/fast_tests.blood b/pkg/engine/js/fast_tests.blood
+index 4b44e02..8b647cf 100644
+--- a/pkg/engine/js/fast_tests.blood
++++ b/pkg/engine/js/fast_tests.blood
+@@ -676,3 +676,22 @@ test "constructors size instances for the names they set, whatever happens to th
+     source.push("} let o=new Big; o=new Big; Object.keys(o).length+':'+o.p0+':'+o.p119+':'+o.p120+':'+o.p199")
+     verify_script(source, "200:0:119:120:199")?
+ }
++
++test "arguments moved in pairs, missing ones and values made in the variable itself" {
++    verify_script("""
++        function show(a,b,c,d,e){return [a,b,c,d,e].map(String).join('')}
++        function f(p,q,r){let s=1; return show(p,q)+show(p,q,r)+show(q,p,s,r)+show(p,1,q,r,s)+show(r,this===undefined,q,p)+show(p,p=9,p,q)}
++        let g=(p,q)=>show(q,p,q); f('a','b','c')+' '+f('a')+' '+g(1)
++        """, "abundefinedundefinedundefinedabcundefinedundefinedba1cundefineda1bc1cfalsebaundefineda99bundefined aundefinedundefinedundefinedundefinedaundefinedundefinedundefinedundefinedundefineda1undefinedundefineda1undefinedundefined1undefinedfalseundefinedaundefineda99undefinedundefined undefined1undefinedundefinedundefined")?
++    verify_script("function a(m,n){return m===0?n+1:n===0?a(m-1,1):a(m-1,a(m,n-1))} function s(x,y){return x<1?y:s(y,x)-s(x-1,y)} a(2,3)", "9")?
++    verify_script("function g(a,b){if(a<1)return b;let c=g(a-1,b);return a>5?g(b,c):c} g(6,3)+g(4,2)", "5")?
++    // The old value stays readable until the new one is there, also when making it throws.
++    verify_script("""
++        function f(x,y){
++            let v=x; v=v?v+1:v-1; let w=!v; w=y?!w:typeof w; let u=(v,y?void 0:null); u=u===null?[v,u]:v>1?-v:v;
++            let k=5; try{k=y?k+1:(()=>{throw 1})()}catch(e){k=k+'!'}
++            let z=y?(x,x):!0; z=(typeof z)+!z; return [v,w,u,k,z].join('|')
++        }
++        f(0,0)+' '+f(3,1)+' '+f(0,1)
++        """, "-1|boolean|-1,|5!|booleanfalse 4|true|-4|6|numberfalse -1|true|-1|6|numbertrue")?
++}
+diff --git a/pkg/engine/js/interpreter.blood b/pkg/engine/js/interpreter.blood
+index 2573d77..774263c 100644
+--- a/pkg/engine/js/interpreter.blood
++++ b/pkg/engine/js/interpreter.blood
+@@ -433,7 +433,11 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
+                 save_frame(mut rt, frame, frame.new_target, if op == PAUSE { G_YIELD } else { G_DELEGATE }, pc, a, b, c)
+                 return rt.stack[dst]
+             }
+-            MOV => { rt.stack[dst] = rt.stack[base + b] }
++            MOV => {
++                rt.stack[dst] = rt.stack[base + b]
++                // Two arguments of a call at once.
++                if c != 0 { rt.stack[dst + 1] = rt.stack[base + c] }
++            }
+             LOAD => { rt.stack[dst] = rt.consts[b | (c << 8)] }
+             ARG => { rt.stack[dst] = if b < frame.argc { rt.stack[frame.args + b] } else { UNDEFINED } }
+             JMP | JF | JT | JNULL | JDEF | JEMPTY => {
+diff --git a/pkg/engine/js/scalar.blood b/pkg/engine/js/scalar.blood
+index be9075e..a953efb 100644
+--- a/pkg/engine/js/scalar.blood
++++ b/pkg/engine/js/scalar.blood
+@@ -70,7 +70,7 @@ priv fn scalar_copy(mut b: Builder, prefix: u32) -> u32 {
+             else if v.is_int() && v.ix() < 256 { y = v.ix() }
+             else { return NIL }
+         } else if op == MOV {
+-            if !scalar_reg(y, b.high) { return NIL }
++            if !scalar_reg(y, b.high) || (z != 0 && (!scalar_reg(z, b.high) || !scalar_reg(a + 1, b.high))) { return NIL }
+         } else if op >= BIN && op <= BIN + 11 {
+             if op == BIN + 3 || op == BIN + 5 || op == BIN + 8 { return NIL }
+             if !scalar_reg(y, b.high) || z > 255 || (z < 128 && !scalar_reg(z, b.high)) { return NIL }
+@@ -173,7 +173,7 @@ priv fn scalar_run(code: [u32], args: [Value], stride: u32, limit: u32, deadline
+         } else {
+             match op {
+                 TOP => { slots[a] = Q_FUNCTION }
+-                MOV => { slots[a] = slots[base + b] }
++                MOV => { slots[a] = slots[base + b]; if c != 0 { slots[a + 1] = slots[base + c] } }
+                 LOAD => { slots[a] = b.to_i64() }
+                 JMP => { pc = b }
+                 BARE_CALL => {

@@ -1,0 +1,52 @@
+name: Perf
+# Parts of an interpreter change, each alone on the same base: browsers on one machine, and the kernels of bench/js.
+on:
+  push:
+    branches: ['perf/parts']
+permissions:
+  contents: read
+env: { BASE: 6fec4484397d9c36e6eb881e03fd6c4316b7bcae }
+concurrency:
+  group: perf-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  stub:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq clang lld > /dev/null
+          ./install.sh toolchain; bash perf/setup.sh
+          PATH="$HOME/.blood/bin:$PATH" BLOOD_QUERY_V2_COLD=1 bash perf/stub.sh
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy: { fail-fast: false, matrix: { part: [base, params, consts, bits, captured, copies, moves, all] } }
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - run: "cp -r perf/parts /tmp/parts; git checkout -q $BASE; [ ${{ matrix.part }} = base ] || git apply /tmp/parts/${{ matrix.part }}.patch; git diff --stat"
+      - run: packaging/ci/provision-compiler-memory.sh
+      - run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq clang lld fonts-liberation binutils > /dev/null
+          echo "BLOOD_SYSROOT=$(packaging/glibc/sysroot.sh x64 "$RUNNER_TEMP/sysroot")" >> "$GITHUB_ENV"
+          echo "BLOOD_CC=$PWD/packaging/glibc/clang" >> "$GITHUB_ENV"
+      - run: export BLOOD_QUERY_V2_COLD=1; time ./install.sh build --prefix "$PWD/built"
+      - uses: actions/upload-artifact@v7
+        with: { name: "browser-${{ matrix.part }}", path: built/bin/blood-browser }
+  compare:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash perf/setup.sh
+      - uses: actions/download-artifact@v7
+        with: { path: perf/built, pattern: 'browser-*' }
+      - run: |
+          chmod +x perf/built/*/blood-browser; cd perf; export NODE_ENV=production; parts="base params consts bits captured copies moves all"
+          sed "s#new: process.env.NEW ??#...Object.fromEntries('$parts'.split(' ').map((p) => [p, join(here, 'built/browser-' + p + '/blood-browser')])), new: process.env.NEW ??#" bench.mjs > bench-parts.mjs
+          ROUNDS=15 node bench-parts.mjs base params consts bits captured copies moves all
+          for i in 1 2 3 4 5; do for p in $parts; do BIN=$PWD/built/browser-$p/blood-browser ONLY=1 node rerender.mjs | grep new: | sed "s/new:/$p:/"; done; done | sort

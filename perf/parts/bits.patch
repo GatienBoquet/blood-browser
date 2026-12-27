@@ -1,0 +1,95 @@
+diff --git a/pkg/engine/js/bytecode.blood b/pkg/engine/js/bytecode.blood
+index 4908ef1..0d09b40 100644
+--- a/pkg/engine/js/bytecode.blood
++++ b/pkg/engine/js/bytecode.blood
+@@ -1938,6 +1938,12 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
+             // Only equality has an opposite: with NaN neither `<` nor `>=` holds.
+             let relation = if when { op ^ 1 } else { op }
+             let saved = b.next
++            let bits = u.tree.nodes[n.a]
++            let zero = constant_value(u, n.b)
++            if op <= 15 && bits.op is .Binary && bits.flags & 31 == 9 && zero.is_int() && zero.as_int() == 0 {
++                bits_test(mut b, u, bits, tmp, match relation { 12 => 10, 13 => 9, 14 => 6, _ => 5 }, mut to)
++                return
++            }
+             let lhs = binary_left(mut b, u, n, tmp)
+             // The wide branch has room for a null sentinel; no LOAD or
+             // coercion is needed for either equality relation with null.
+@@ -1947,6 +1953,7 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
+             to.push(b.code.len().to_u32() - 2)
+             return
+         }
++        .Binary if op == 9 => { bits_test(mut b, u, n, tmp, if when { 10 } else { 9 }, mut to); return }
+         _ => {}
+     }
+     let from = local_read(b, u, n)
+@@ -1954,6 +1961,16 @@ priv fn branch(mut b: Builder, u: Unit, id: u32, tmp: u32, when: bool, mut to: V
+     to.push(b.jump(if when { JT } else { JF }, from))
+ }
+ 
++/// Jump unless `x & y`, the node `n`, is what `wanted` says: 9 truthy, 10 falsy, 5 `!== 0`, 6 `=== 0`.
++priv fn bits_test(mut b: Builder, u: Unit, n: js.ast.Node, tmp: u32, wanted: u32, mut to: Vec<u32>) {
++    let saved = b.next
++    let lhs = binary_left(mut b, u, n, tmp)
++    let rhs = binary_rhs(mut b, u, n.b)
++    b.emit_raw(JFCMP | (wanted << 24), lhs, NIL, rhs)
++    b.next = saved
++    to.push(b.code.len().to_u32() - 2)
++}
++
+ /// Evaluate into the register of a variable, if that can be done without touching it before the end:
+ /// the expression may still read the old value, or throw.
+ priv fn into_local(mut b: Builder, u: Unit, id: u32, local: u32) -> bool {
+diff --git a/pkg/engine/js/fast_tests.blood b/pkg/engine/js/fast_tests.blood
+index 4b44e02..fcf30d2 100644
+--- a/pkg/engine/js/fast_tests.blood
++++ b/pkg/engine/js/fast_tests.blood
+@@ -676,3 +676,11 @@ test "constructors size instances for the names they set, whatever happens to th
+     source.push("} let o=new Big; o=new Big; Object.keys(o).length+':'+o.p0+':'+o.p119+':'+o.p120+':'+o.p199")
+     verify_script(source, "200:0:119:120:199")?
+ }
++
++test "tests of bits branch like the values they stand for" {
++    verify_script("""
++        function f(x,y){let s='';if(x&y)s+=1;if(!(x&y))s+=2;if(0!==(x&y))s+=3;if((x&y)===0)s+=4;if((x&y)!=0)s+=5;if(0==(x&y))s+=6;
++            if(x&y&&x)s+=7;if(x&y||0===(x&4))s+=8;return s}
++        [[6,3],[4,3],['6',2.5],[NaN,1],[3n,1n],[2n,1n],[{valueOf(){return -1}},1<<31]].map(p=>{try{return f(...p)}catch(e){return e.name}}).join()
++        """, "13578,246,13578,2468,13578,TypeError,13578")?
++}
+diff --git a/pkg/engine/js/interpreter.blood b/pkg/engine/js/interpreter.blood
+index 2573d77..164d03b 100644
+--- a/pkg/engine/js/interpreter.blood
++++ b/pkg/engine/js/interpreter.blood
+@@ -305,6 +305,16 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
+                 else if c < RHS_CONST { Value.int((c - 128).to_i32()) }
+                 else if c < 0x8000_0000 { rt.consts[c & ~RHS_CONST] }
+                 else { rt.stack[base + (c & 0x7FFF_FFFF)] }
++            if branch && k < 12 {
++                // The tests of bits that `bits_test` makes.
++                let holds = if x.is_int() && y.is_int() { (x.ix() & y.ix() != 0) == (k & 1 != 0) } else {
++                    rt.frames[fi].pc = pc
++                    let v = binary(mut rt, 9, x, y)?
++                    match k { 5 => v != Value.int(0), 6 => v == Value.int(0), 9 => rt.truthy(v), _ => !rt.truthy(v) }
++                }
++                if !holds { pc = b }
++                continue
++            }
+             let result = EMPTY
+             if x.is_int() && y.is_int() {
+                 let left = x.as_int()
+diff --git a/pkg/engine/js/scalar.blood b/pkg/engine/js/scalar.blood
+index be9075e..9c488c9 100644
+--- a/pkg/engine/js/scalar.blood
++++ b/pkg/engine/js/scalar.blood
+@@ -43,7 +43,10 @@ priv fn scalar_copy(mut b: Builder, prefix: u32) -> u32 {
+             i += 3
+         }
+         let k = op
+-        if op == JFCMP { k = Q_CMP + (ins >> 24) }
++        if op == JFCMP {
++            if ins >> 24 < 12 { return NIL }
++            k = Q_CMP + (ins >> 24)
++        }
+         if !scalar_reg(a, b.high) { return NIL }
+         if op == JFCMP || op == JMP {
+             if y < b.origin + i || y >= b.origin + b.code.len().to_u32() { return NIL }

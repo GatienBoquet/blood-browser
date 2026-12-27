@@ -1,0 +1,164 @@
+diff --git a/pkg/engine/js/bytecode.blood b/pkg/engine/js/bytecode.blood
+index 4908ef1..4526473 100644
+--- a/pkg/engine/js/bytecode.blood
++++ b/pkg/engine/js/bytecode.blood
+@@ -632,9 +632,9 @@ priv fn compile_body(mut b: Builder, u: Unit, index: u32) {
+         expr(mut b, u, f.body, 0)
+     } else {
+         statements(mut b, u, if index == 0 { u.tree.body } else { f.body })
+-        if index != 0 || module { b.load(0, UNDEFINED) }
++        if index != 0 || module { b.emit(RET, 0, constant_return(UNDEFINED), 0) }
+     }
+-    b.emit(RET, 0, 0, 0)
++    if f.expr_body || !(index != 0 || module) { b.emit(RET, 0, 0, 0) }
+     if reject != NIL {
+         b.patch(reject)
+         b.emit(REJECT_ASYNC, 0, 0, 0)
+@@ -656,6 +656,13 @@ priv fn clear(mut b: Builder, r: u32, how: u32) {
+     b.cleared = b.code.len()
+ }
+ 
++/// Operand b of a `RET` that returns undefined, null, false or true, and not register a.
++/// A string that isn't made yet has the same tag, so ask for the four by name.
++priv fn constant_return(v: Value) -> u32 { if v == UNDEFINED || v == NULL || v == FALSE || v == TRUE { v.ix() + 1 } else { 0 } }
++
++/// Statements of a script have a value, which `eval` returns. Those of functions don't.
++priv fn no_completion(mut b: Builder) { if b.script { b.load(0, UNDEFINED) } }
++
+ priv fn enter_scope(mut b: Builder, u: Unit, scope: u32) {
+     if scope == NIL { return }
+     let s = u.tree.scopes[scope]
+@@ -1431,7 +1438,7 @@ priv fn stmt(mut b: Builder, u: Unit, id: u32) {
+             loop {
+                 b.next = saved
+                 let r = b.reg()
+-                if b.script { b.load(0, UNDEFINED) }
++                no_completion(mut b)
+                 let other: Vec<u32> = []
+                 branch(mut b, u, at.a, r, false, mut other)
+                 stmt(mut b, u, at.b)
+@@ -1444,6 +1451,9 @@ priv fn stmt(mut b: Builder, u: Unit, id: u32) {
+             }
+             for end in ends { b.patch(end) }
+         }
++        .Return if !b.resumable && n.a != NIL && constant_return(constant_value(u, n.a)) != 0 => {
++            b.emit(RET, 0, constant_return(constant_value(u, n.a)), 0)
++        }
+         .Return | .Throw => {
+             let r = if n.a == NIL || b.async_gen { NIL } else { local_read(b, u, u.tree.nodes[n.a]) }
+             if r == NIL {
+@@ -1460,7 +1470,7 @@ priv fn stmt(mut b: Builder, u: Unit, id: u32) {
+             let r = b.reg()
+             expr(mut b, u, n.a, r)
+             b.emit(DYNAMIC, 1, r, 0)
+-            b.load(0, UNDEFINED)
++            no_completion(mut b)
+             b.scopes += 1
+             b.envs.push(NIL)
+             stmt(mut b, u, n.b)
+@@ -1529,7 +1539,7 @@ priv fn try_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
+     }
+     let outer = if n.c != NIL { b.tries += 1; b.jump(FINALLY, r) } else { NIL }
+     let handler = if n.b != NIL { b.tries += 1; b.jump(TRY, r) } else { NIL }
+-    b.load(0, UNDEFINED)
++    no_completion(mut b)
+     stmt(mut b, u, n.a)
+     if n.b != NIL {
+         b.tries -= 1
+@@ -1539,7 +1549,7 @@ priv fn try_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
+         let c = u.tree.nodes[n.b]
+         enter_scope(mut b, u, c.c)
+         if c.a != NIL { pattern(mut b, u, c.a, r, true) }
+-        b.load(0, UNDEFINED)
++        no_completion(mut b)
+         stmt(mut b, u, c.b)
+         leave_scope(mut b, u, c.c)
+         b.patch(end)
+@@ -1550,7 +1560,7 @@ priv fn try_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
+         b.emit(MOV, r, 0, 0)
+         b.load(r + 1, UNDEFINED)
+         b.patch(outer)
+-        b.load(0, UNDEFINED)
++        no_completion(mut b)
+         stmt(mut b, u, n.c)
+         b.emit(RESUME, r, 0, 0)
+     }
+@@ -1599,7 +1609,7 @@ priv fn finish_target(mut b: Builder) {
+ priv fn switch_stmt(mut b: Builder, u: Unit, n: js.ast.Node) {
+     let value = b.reg()
+     expr(mut b, u, n.a, value)
+-    b.load(0, UNDEFINED)
++    no_completion(mut b)
+     enter_scope(mut b, u, n.c)
+     hoist(mut b, u, n.c)
+     push_target(mut b, NIL, false)
+@@ -1724,7 +1734,7 @@ priv fn loop_stmt(mut b: Builder, u: Unit, n: js.ast.Node, label: u32) {
+         body = n.a
+         cond = n.b
+     }
+-    b.load(0, UNDEFINED)
++    no_completion(mut b)
+     let start = b.here()
+     let end = NIL
+     let ends: Vec<u32> = []
+@@ -2207,7 +2217,7 @@ priv fn for_await(mut b: Builder, u: Unit, n: js.ast.Node, label: u32) {
+     expr(mut b, u, head.b, value)
+     let async = n.flags & js.ast.F_AWAIT != 0
+     b.emit(if async { ASYNC_ITER } else { ITER }, it, value, 0)
+-    b.load(0, UNDEFINED)
++    no_completion(mut b)
+     let start = b.here()
+     let end = if async {
+         b.emit(ASYNC_NEXT, value, it, 0)
+diff --git a/pkg/engine/js/fast_tests.blood b/pkg/engine/js/fast_tests.blood
+index 4b44e02..ac2136b 100644
+--- a/pkg/engine/js/fast_tests.blood
++++ b/pkg/engine/js/fast_tests.blood
+@@ -676,3 +676,14 @@ test "constructors size instances for the names they set, whatever happens to th
+     source.push("} let o=new Big; o=new Big; Object.keys(o).length+':'+o.p0+':'+o.p119+':'+o.p120+':'+o.p199")
+     verify_script(source, "200:0:119:120:199")?
+ }
++
++test "constants returned in one instruction pass finally, constructors, generators and tail calls" {
++    verify_script("""
++        function a(){return null} function b(){return} function c(){return!1} function d(){return!0} function e(){a()} function f(x){'use strict';a();return a(x)}
++        function g(){'use strict';d()} function h(){try{return null}finally{d()}} function i(){try{return!0}finally{return!1}} function* j(){yield 1;return null}
++        class A{constructor(){return void 0}} class B{constructor(){return null}} function k(){return'text'} function l(){return 0}
++        let it=j(); it.next(); [a(),b(),c(),d(),e(),f(),g(),h(),i(),it.next().value,new A instanceof A,new B instanceof B,k(),l()].map(String).join()
++        """, "null,undefined,false,true,undefined,null,undefined,null,false,null,true,true,text,0")?
++    // A script still has the value of its last statement.
++    verify_script("var r=[eval('1;if(0)2'),eval('3;while(0);'),eval('4;switch(1){}'),eval('5;try{}finally{}'),eval('6;try{7}finally{8}')]; r.map(String).join()", "undefined,undefined,undefined,undefined,7")?
++}
+diff --git a/pkg/engine/js/interpreter.blood b/pkg/engine/js/interpreter.blood
+index 2573d77..3bd29bc 100644
+--- a/pkg/engine/js/interpreter.blood
++++ b/pkg/engine/js/interpreter.blood
+@@ -842,6 +842,7 @@ priv fn dispatch(mut rt: Runtime, entry: u64) -> Value fails { Throw } {
+             }
+             RET | EXIT | RESUME => {
+                 let v = rt.stack[dst]
++                if op == RET && b != 0 { v = Value { bits: (TAG_SPECIAL << 48) | (b - 1).to_u64() } }
+                 if op == RET && frame.flags == 0 && frame.window == NIL &&
+                     fi > entry && rt.handlers.len() == frame.handler {
+                     rt.top = base
+@@ -1433,7 +1434,7 @@ priv fn tail_return(code: [u32], at: u32, result: u32) -> bool {
+     let pc = at
+     for _ in 0..16 {
+         let w = code[pc]
+-        if w & 127 == RET { return (if w & 128 != 0 { code[pc+1] } else { w >> 8 & 255 }) == result }
++        if w & 127 == RET { return if w & 128 != 0 { code[pc+1] == result && code[pc+2] == 0 } else { w >> 8 & 255 == result && w >> 16 & 255 == 0 } }
+         if w & 127 != JMP { break }
+         let next = if w & 128 != 0 { code[pc+2] } else { w >> 16 & 255 }
+         if next <= pc { break }
+diff --git a/pkg/engine/js/scalar.blood b/pkg/engine/js/scalar.blood
+index be9075e..8adc2f4 100644
+--- a/pkg/engine/js/scalar.blood
++++ b/pkg/engine/js/scalar.blood
+@@ -75,6 +75,7 @@ priv fn scalar_copy(mut b: Builder, prefix: u32) -> u32 {
+             if op == BIN + 3 || op == BIN + 5 || op == BIN + 8 { return NIL }
+             if !scalar_reg(y, b.high) || z > 255 || (z < 128 && !scalar_reg(z, b.high)) { return NIL }
+         } else if op != RET { return NIL }
++        else if y != 0 { k = Q_STOP; y = 0 }
+         words[size] = k | (a << 8) | (y << 16) | (z << 24)
+         size += 1
+     }
