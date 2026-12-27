@@ -1,23 +1,26 @@
 #!/bin/bash
-# Where the time goes while React hydrates and renders: perf on the released browser (or $BIN).
+# A warm React render without a browser, before and after this branch, and where its time goes now.
 set -u
-cd "$(dirname "$0")"
-sudo apt-get update -qq; sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" binutils > /dev/null 2>&1
+cd "$(dirname "$0")/.."
+sudo apt-get update -qq; sudo apt-get install -y -qq clang lld linux-tools-common "linux-tools-$(uname -r)" binutils > /dev/null 2>&1
 sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 > /dev/null
-if [ -z "${BIN:-}" ]; then # 0.1.4's code with the names of its functions
-  gh run download 52061848897 -n blood-browser -D symbols -R "$GITHUB_REPOSITORY" && chmod +x symbols/blood-browser && BIN=$PWD/symbols/blood-browser
-fi
-BIN=${BIN:-$(ls node_modules/@context-dot-dev/*linux*/bin/blood-browser | head -1)}
-file "$BIN"; nm "$BIN" 2>/dev/null | wc -l
-export NODE_ENV=production BIN
-PROFILE=out/rerender.data node rerender.mjs
-node prof.mjs
-timeout 200 perf report --no-inline -i out/rerender.data --children -g none --dso blood-browser --sort symbol --stdio 2>/dev/null | grep -v "^#" | grep -v "^$" | head -90
-for f in out/*.data; do
-  echo "=== $f"
-  timeout 200 perf report --no-inline -g none -i "$f" --no-children --sort comm,dso --stdio 2>/dev/null | grep -v '^#' | head -12
-  timeout 200 perf report --no-inline -g none -i "$f" --no-children --dso blood-browser --sort symbol --stdio 2>/dev/null | grep -v '^#' | grep -v '^$' | head -90
-done
-# The hottest instructions of the interpreter's loop, and who calls the slow paths.
-timeout 200 perf annotate -i out/rerender.data --stdio -s "$(nm "$BIN" | awk '/engine_js.dispatch\$/{print $3; exit}')" 2>/dev/null | grep -E '^ +[0-9]+\.[0-9]+' | sort -rn | head -60
-rm -f out/*.data.old
+./install.sh toolchain > /dev/null 2>&1; export PATH="$HOME/.blood/bin:$PATH" BLOOD_QUERY_V2_COLD=1
+root=$PWD
+(cd perf && npx esbuild warm.jsx --bundle --minify --jsx=automatic --define:process.env.NODE_ENV='"production"' --define:TURNS=101 --outfile=out/warm.js --log-level=error && echo ';result' >> out/warm.js)
+git fetch -q --depth 1 origin 9ac1716ecf4b9bbe27c553fafe6442b70f8535e8 # v0.1.4
+git worktree add -q /tmp/before "$(git rev-parse FETCH_HEAD)"
+mkdir -p out
+time blood build jsbench.main --symbols -o out/jsbench || exit 1
+(cd /tmp/before && blood build jsbench.main -o "$root/out/before" | tail -3)
+S="perf/out/warm.js bench/js/dom.js"
+for i in 1 2 3 4 5; do for k in "before out/before 1" "after out/jsbench 1" "node node bench/js/node.cjs" "jitless node --jitless bench/js/node.cjs"; do
+  set -- $k; name=$1; shift; echo "$name $("$@" $S 2> /dev/null | awk -F'\t' '{printf "%.2f ms a render, gc %.2f, %s", $2/101e6, $3/101e6, $4}')"
+done; done | sort
+python3 bench/js/run.py --local --no-build -n 5 --baseline out/before 2>&1 | tail -30
+perf record -q -F 8000 -g -o perf/out/warm.data out/jsbench 1 $S
+perf report --no-inline -g none -i perf/out/warm.data --no-children --sort symbol --stdio 2>/dev/null | grep -v '^#' | grep -v '^$' | head -25
+echo "== the hottest lines"
+perf report --no-inline -g none -i perf/out/warm.data --no-children --sort srcline --stdio 2>/dev/null | grep -v '^#' | grep -v '^$' | head -5
+sym=$(nm out/jsbench | awk '/engine_js.dispatch\$/{print $3; exit}')
+perf annotate -i perf/out/warm.data --stdio -l -s "$sym" 2>/dev/null > perf/out/dispatch.txt
+grep -E '^ +[0-9]+\.[0-9]+ ' perf/out/dispatch.txt | sort -rn | head -70

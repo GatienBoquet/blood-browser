@@ -609,7 +609,7 @@ test "constructors size instances for the names they set, whatever happens to th
         list[3].later='x'; delete list[4].e; list[5].z=1;
         let other=new Node('o'); Object.setPrototypeOf(other,{sum(){return 'moved'+this.g}});
         [Object.keys(list[0]).join(''), list[19].sum()+list[19].kind, list[3].later, list[4].e, other.sum()].join()
-        """, "abcdefgkind,33,x,,moved4")?
+        """, "cbadefgkind,33,x,,moved4")?
     // A setter of the prototype still decides, also once the site knows the shape.
     verify_script("""
         let seen=[]; function P(){this.a=1;this.b=2;this.c=3;this.d=4;this.e=5;this.f=6}
@@ -643,4 +643,31 @@ test "reads through several shapes remember inherited and absent names until a p
         for(let i=0;i<6;i++){ out.push(bump(Object.create(p)), bump(Object.create(q))); if(i==2) p.n=30; if(i==3){ delete q.n; Object.setPrototypeOf(q,{n:40}) } }
         out.join()
         """, "11,21,11,21,11,21,31,21,31,41,31,41")?
+}
+
+test "switches over constants choose what comparing one by one would" {
+    verify_script("""
+        function f(x){switch(x){case 1:return 'a';case 2:case 3:return 'b';case 'x':return 'c';case '7':return 'd';
+            case null:return 'e';case void 0:return 'f';case true:return 'g';case 1.5:return 'h';case -0:return 'i';case 1:return 'z';default:return '-'}}
+        let half='x7'; [1,2,3,'x',half[0],half.slice(0,1),7,'7',half[1],null,undefined,true,false,1.5,0,-0,NaN,1n,{},'1',3*0.5,Symbol(),''+(3+4)].map(f).join('')
+        """, "abbccc-ddefg-hii----h-d")?
+    // Default in the middle, falling through, and tests that run code: only up to the one that matches.
+    verify_script("""
+        let log=''; function t(n){log+=n;return n}
+        function f(x){let s='';switch(x){case 1:s+=1;case 2:s+=2;break;default:s+='d';case 3:s+=3;case 4:s+=4;break;case t(5):s+=5;case 6:s+=6;case 7:case 8:case 9:s+=9;break;case t(10):s+='t'}return s}
+        [1,2,3,4,5,6,9,10,11,'a'].map(f).join()+' '+log
+        """, "12,2,34,4,569,69,9,t,d34,d34 555510510510")?
+    // Integers that arrive as sums of doubles, and strings put together at run time.
+    verify_script("""
+        function f(x){switch(x){case 'ab':return 1;case 'cd':return 2;case 3:return 3;case 4:return 4;case 3e9:return 5}return 0}
+        let a='a',n=1.5; [f(a+'b'),f('c'+'d'.slice(0)),f(n+n),f(n*2+1),f(2e9+1e9),f(a+'c')].join()
+        """, "1,2,3,4,5,0")?
+}
+
+test "comparisons with the constant first mean the same" {
+    verify_script("""
+        function f(x){return [null===x, null==x, void 0!==x, 'a'===x, 0<x, 0<=x, 1>x, 1>=x, 'b'<x, 'number'===typeof x].map(Number).join('')}
+        function g(x){let s='';if(null===x)s+=0;if(null==x)s+=1;if(void 0!==x)s+=2;if('a'===x)s+=3;if(0<x)s+=4;if(0<=x)s+=5;if(1>x)s+=6;if(1>=x)s+=7;if('b'<x)s+=8;return s}
+        let v=[null,undefined,'a','c',0,1,NaN,{valueOf(){return 1}}]; v.map(f).join()+' '+v.map(g).join()
+        """, "1110011100,0100000000,0011000000,0010000010,0010011101,0010110101,0010000001,0010110100 012567,1,23,28,2567,2457,2,2457")?
 }

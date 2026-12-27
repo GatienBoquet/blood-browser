@@ -44,13 +44,9 @@ jobs:
       - run: node tests/smoke/smoke.mjs perf/new/bin/blood-browser --js
         continue-on-error: true
       - run: NODE_ENV=production node perf/bench.mjs chromium stock new
-<<<<<<< HEAD
-      - run: BIN="$PWD/perf/new/bin/blood-browser" bash perf/job.sh
+      - run: BIN="$PWD/perf/new/bin/blood-browser" bash perf/pages.sh
         if: always()
-  test:
-=======
   packages:
->>>>>>> perf/bench
     if: contains(github.event.head_commit.message, '[test]')
     runs-on: ubuntu-24.04
     outputs: { list: "${{ steps.list.outputs.list }}" }
