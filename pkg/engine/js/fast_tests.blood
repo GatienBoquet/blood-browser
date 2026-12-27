@@ -637,3 +637,21 @@ test "constructors size instances for the names they set, whatever happens to th
     source.push("} let o=new Big; o=new Big; Object.keys(o).length+':'+o.p0+':'+o.p119+':'+o.p120+':'+o.p199")
     verify_script(source, "200:0:119:120:199")?
 }
+
+test "reads through several shapes remember inherited and absent names until a prototype changes" {
+    verify_script("""
+        function read(o){return o.key} function bump(o){o.n++; return o.n}
+        let p={}, q={}, list=[{a:1},{b:1},{c:1,key:7},Object.create(p),Object.create(q),{a:1}];
+        let sum=()=>list.map(read).join('/'); let first=''; for(let i=0;i<9;i++) first=sum();
+        q.key='q'; let second=sum(); q.key='r'; let third=sum(); delete q.key; p.key='p'; let fourth=sum();
+        Object.prototype.key='all'; let fifth=sum(); delete Object.prototype.key; list[0].key='own';
+        first+' '+second+' '+third+' '+fourth+' '+fifth+' '+sum()
+        """, "//7/// //7//q/ //7//r/ //7/p// all/all/7/p/all/all own//7/p//")?
+    // One site that reads an inherited name and then adds it, with the prototype changing in between.
+    verify_script("""
+        function bump(o){o.n++; return o.n}
+        let p={n:10}, q={n:20}, out=[];
+        for(let i=0;i<6;i++){ out.push(bump(Object.create(p)), bump(Object.create(q))); if(i==2) p.n=30; if(i==3){ delete q.n; Object.setPrototypeOf(q,{n:40}) } }
+        out.join()
+        """, "11,21,11,21,11,21,31,21,31,41,31,41")?
+}
