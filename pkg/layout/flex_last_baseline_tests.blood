@@ -1,0 +1,23 @@
+namespace layout
+
+test "last baseline lines items up at the end of the line" {
+    let d = dom.Document.new()
+    let h = d.create_element("html")
+    let box = d.create_element("div")
+    d.append(d.root,h)
+    d.append(h,box)
+    let items = [d.create_element("p"),d.create_element("p"),d.create_element("p")]
+    for x in items { d.append(box,x) }
+    let db = fonts.FontDb.new()
+    let e = css.Engine.new(css.Media {})
+    d.set_attr(items[0],base.atom.STYLE,"margin:0;width:20px;height:30px")
+    d.set_attr(items[1],base.atom.STYLE,"margin:4px 0 3px;width:20px;height:10px")
+    d.set_attr(items[2],base.atom.STYLE,"margin:0;width:20px;height:20px")
+    // Chrome's offsets. Without text the bottom edge is the baseline.
+    for (more,want) in [("",[0.0f32,20.0,10.0]),("height:60px",[27.0,47.0,37.0]),("height:60px;flex-direction:row-reverse",[27.0,47.0,37.0])] {
+        d.set_attr(box,base.atom.STYLE,"display:flex;align-items:last baseline;$more")
+        let s = e.style_all(mut d)
+        let t = run(d,s,mut db,Map.new(),Options { viewport:base.Size { w:400.0,h:300.0 } })
+        for i in 0..3 { assert rect(t,items[i].ix).y == want[i] }
+    }
+}
