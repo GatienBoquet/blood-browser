@@ -8,6 +8,30 @@ test "WebDriver mode is opt-in and accepts Selenium's service flags" {
     assert (try driver_config(["serve", "--webdriver", "--host", "0.0.0.0"], "")).is_err()
 }
 
+test "WebDriver keys fill a date or time input as they do in Chrome" {
+    let c = Cdp {
+        id: "target", config: CdpPageConfig {}, objects: Map.new(), functions: Map.new()
+        net: NetLog { reqs: Map.new() }, streams: Map.new(), cover: Coverage { used: Set.new() }
+        trace: Trace { events: std.bytes.Bytes.new(), before: Map.new() }, tx: std.bytes.Bytes.new(), rng: 0
+    }
+    c.frames.push(FrameRec { doc: 0, id: "target", loader: "first", url: "https://example.test/" })
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    for v in [("date", "02032020", "2020-02-03"), ("date", "02/03/2020", "2020-02-03"), ("date", "2020-02-03", "2020-02-03"), ("date", "02302020", ""), ("date", "soon", ""),
+              ("time", "1122AM", "11:22"), ("time", "0930PM", "21:30"), ("time", "1205am", "00:05"), ("time", "11:22", "11:22"),
+              ("datetime-local", "02032020\u{e004}0930PM", "2020-02-03T21:30"), ("text", "02032020", "02032020")] {
+        let _ = p.set_content("<input type=${v.0}><script>told='';for(const k of ['input','change'])addEventListener(k,()=>told+=k[0])</script>", "https://example.test/")
+        p.wait(.Load, 2000)?
+        let node = p.host.doc.find(p.host.doc.root, base.atom.INPUT)
+        let sent = std.json.object()
+        sent.push("text", .Str(base.own(v.1)))
+        let at = NodeAt { doc: p.top, node }
+        assert (try element_input(mut c, mut p, at, "value", std.json.ObjectBuilder.finish(move sent))).is_ok()
+        assert p.evaluate("document.querySelector('input').value")? == "\"${v.2}\""
+        if v.0 != "text" { assert p.evaluate("told")? == if v.2 == "" { "\"\"" } else { "\"ic\"" } }
+    }
+}
+
 test "WebDriver timeouts are transactional, null script and capabilities" {
     let d = Driver { id: "s", contexts: ["c"], config: CdpPageConfig {} }
     assert wd_caps(mut d, std.json.Value.parse(r#"{"browserName":"chrome","timeouts":{"script":null},"acceptInsecureCerts":true}"#)?)?

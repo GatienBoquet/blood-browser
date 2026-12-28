@@ -156,6 +156,33 @@ priv fn click_center(mut p: web.Page, a: NodeAt) -> base.Point fails { DriverErr
     fail inactive()
 }
 
+/// The value that keys give a date or time input. No key edits its parts here, so the whole text is read: as
+/// Chrome takes it part by part in US English ("02032020", "0930PM"), or as the value itself.
+priv fn typed_date(kind: str, text: str) -> Option<str> {
+    if !(kind is "date" | "time" | "datetime-local") { return .None }
+    let digits = ""
+    let half = ""
+    for ch in text.chars() {
+        if ch >= '0' && ch <= '9' { digits.push_scalar(ch) }
+        else if ch is 'a' | 'A' | 'p' | 'P' && half == "" { half = if ch is 'a' | 'A' { "a" } else { "p" } }
+        else if !(ch is 'm' | 'M' | '/' | '-' | ':' | '.' | ',' | ' ' | 'T' | '\t' | 0xe004) { return .None }
+    }
+    if text.len() >= 5 && (text.byte(4) == '-' || (kind == "time" && half == "")) { return .Some(base.own(text)) }
+    let day = ""
+    if kind != "time" {
+        if digits.len() < 8 { return .None }
+        day = "${digits[4..8]}-${digits[..2]}-${digits[2..4]}"
+        digits = base.own(digits[8..])
+        if kind == "date" { return if digits == "" && half == "" { .Some(day) } else { .None } }
+        day.push("T")
+    }
+    if digits.len() != 4 || half == "" { return .None }
+    let hour = std.num.parse_u64(digits[..2]) ?? return .None
+    if hour < 1 || hour > 12 { return .None }
+    hour = hour % 12 + if half == "p" { 12 } else { 0 }
+    .Some("$day${if hour < 10 { "0" } else { "" }}$hour:${digits[2..]}")
+}
+
 priv fn element_input(mut c: Cdp, mut p: web.Page, a: NodeAt, action: str, v: std.json.Value) -> str fails { DriverError } {
     let n = a.node
     p.host.enter(a.doc)
@@ -218,6 +245,12 @@ priv fn element_input(mut c: Cdp, mut p: web.Page, a: NodeAt, action: str, v: st
     let text = if action == "value" { wd_string(v, "text")? } else { "" }
     follow_focus(mut p, a.doc)
     let h = p.open_heap(a.doc) ?? fail no_window()
+    if tag == "input" && typed_date(kind, text) is .Some(value) {
+        c.touched = true
+        let _ = web.user_pick(mut p.runtimes[h.ix], n, value)
+        p.close_heap(h)
+        return "null"
+    }
     if action == "clear" && ((tag == "input" && web.HTMLInputElement_value(p.runtimes[h.ix], n) == "") || (tag == "textarea" && web.HTMLTextAreaElement_value(p.runtimes[h.ix], n) == "")) {
         p.close_heap(h)
         return "null"
