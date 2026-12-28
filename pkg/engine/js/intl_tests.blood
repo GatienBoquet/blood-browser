@@ -55,6 +55,17 @@ test "Intl.DateTimeFormat preserves link identifiers but shares zone data" {
     verify_script("try{Intl.DateTimeFormat('en',{timeZone:'Asia/Kolkata'})}catch(e){e.name}","RangeError")?
 }
 
+test "Intl weekday next to a time" {
+    let f = "let f=(l,o)=>new Intl.DateTimeFormat(l,{timeZone:'UTC',weekday:'short',hour:'numeric',...o}).format(Date.UTC(2020,2,1,15,4,5)).replaceAll('\\u202f',' ');"
+    verify_script("${f}f('en-US',{minute:'2-digit'})","Sun 3:04 PM")?
+    verify_script("${f}f('en-US')","Sun 3 PM")?
+    verify_script("${f}f('en-US',{hour12:false})","Sun, 15")?
+    verify_script("${f}f('en-GB',{minute:'2-digit',second:'2-digit'})","Sun 15:04:05")?
+    verify_script("${f}f('ja',{minute:'2-digit'})","15:04 (日)")?
+    verify_script("${f}f('nb',{minute:'2-digit'})","søn. kl. 15:04")?
+    verify_script("${f}f('en-US',{minute:'2-digit',month:'short',day:'numeric'})","Sun, Mar 1, 3:04 PM")?
+}
+
 test "Intl locale, display names and relative time" {
     verify_script("new Intl.Locale('EN-us',{hourCycle:'h24',numeric:true}).toString()","en-US-u-hc-h24-kn")?
     verify_script("new Intl.Locale('zh-TW').maximize().script","Hant")?
