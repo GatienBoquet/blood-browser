@@ -84,6 +84,8 @@ pub struct Job {
     pub paper: str = "letter"
     pub margin: str = "28pt"
     pub landscape: bool = false
+    /// The size in `@page` doesn't change the paper.
+    pub keep_paper: bool = false
     pub print_background: bool = false
     pub header_footer: bool = false
     pub page_ranges: str = ""

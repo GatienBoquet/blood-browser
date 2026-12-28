@@ -71,3 +71,16 @@ test "PDF Catalog emits HTML language only when present" {
         else { assert !text.contains("/Lang") }
     }
 }
+
+test "paper that is kept has the CSS page in its middle, shrunk if it is larger" {
+    // Each: the paper, turned, the @page rule; then sheet, left and top margin and scale in Chrome.
+    for v in [("210mm 297mm", false, "@page{size:A5}", "794x1123 117 164 100"), ("210mm 297mm", true, "@page{size:A5}", "794x1123 117 164 100"),
+              ("210mm 297mm", false, "@page{size:A5 landscape}", "1123x794 164 117 100"), ("210mm 297mm", false, "@page{size:A3}", "794x1123 0 0 71"),
+              ("210mm 297mm", false, "@page{size:A5;margin:10px}", "794x1123 127 174 100"), ("210mm 297mm", false, "p{color:red}", "794x1123 0 0 100")] {
+        let sheet = css.parse_sheet(v.2,"")
+        let .Some(got) = page_setup(v.0,"0",v.1,1.0,[move sheet],true) else { assert false; return }
+        let p = got.0
+        let text = "${p.w.round().to_u32()}x${p.h.round().to_u32()} ${p.margin.l.round().to_u32()} ${p.margin.t.round().to_u32()} ${(p.scale*100.0).round().to_u32()}"
+        assert text == v.3
+    }
+}

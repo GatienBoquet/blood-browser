@@ -140,11 +140,14 @@ pub fn paper(size: str, margin: str, landscape: bool, scale: f32, sheets: [css.S
     .Some(setup.0)
 }
 
-pub fn page_setup(size: str, margin: str, landscape: bool, scale: f32, sheets: [css.Sheet]) -> Option<(Paper,Vec<MarginRule>)> {
+/// `keep`: the sheet stays the one asked for. A page of another size in CSS is laid out as such and put in
+/// the middle of it, smaller if it has to be.
+pub fn page_setup(size: str, margin: str, landscape: bool, scale: f32, sheets: [css.Sheet], keep: bool = false) -> Option<(Paper,Vec<MarginRule>)> {
     let boxes: Vec<MarginRule> = []
     let p = Paper { scale }
     if !(scale > 0.01 && scale < 100.0) || size.len() > 256 || margin.len() > 256 || !dimensions(mut p,size) { return .None }
     if landscape { let _ = dimensions(mut p,"landscape") }
+    let sheet = p
     let media = css.Media { print:true,width:p.w,height:p.h }
     let declarations: Vec<Descriptor> = []
     for i in 0..sheets.len() {
@@ -180,7 +183,22 @@ pub fn page_setup(size: str, margin: str, landscape: bool, scale: f32, sheets: [
         }
     }
     if p.viewport().w < 1.0 || p.viewport().h < 1.0 { return .None }
+    if keep { place_on(mut p,sheet) }
     .Some((p,move boxes))
+}
+
+/// The layout viewport doesn't change: sides, margins and scale shrink alike, and the rest goes to the margins.
+priv fn place_on(mut p: Paper, sheet: Paper) {
+    let turned = (p.w > p.h) != (sheet.w > sheet.h) && p.w != p.h
+    let w = if turned { sheet.h } else { sheet.w }
+    let h = if turned { sheet.w } else { sheet.h }
+    let k = std.f32.min(1.0,std.f32.min(w/p.w,h/p.h))
+    let x = std.f32.max(0.0,(w-p.w*k)*0.5)
+    let y = std.f32.max(0.0,(h-p.h*k)*0.5)
+    p.margin = base.Edges { t:p.margin.t*k+y,r:p.margin.r*k+x,b:p.margin.b*k+y,l:p.margin.l*k+x }
+    p.scale *= k
+    p.w = w
+    p.h = h
 }
 
 priv fn ranges(s: str, count: u64) -> Option<Vec<bool>> {

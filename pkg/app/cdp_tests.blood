@@ -107,3 +107,21 @@ test "CDP request rules are explicit, bounded and survive page dispatch" {
     args.push("--block-request=*,POST,fetch")
     assert (try cdp_config(args, "")).is_err()
 }
+
+test "Page.printToPDF keeps the paper it was asked for unless the page's CSS is preferred" {
+    let c = Cdp {
+        id: "target", config: CdpPageConfig {}, objects: Map.new(), functions: Map.new()
+        net: NetLog { reqs: Map.new() }, streams: Map.new(), cover: Coverage { used: Set.new() }
+        trace: Trace { events: std.bytes.Bytes.new(), before: Map.new() }, tx: std.bytes.Bytes.new(), rng: 0
+    }
+    c.frames.push(FrameRec { doc: 0, id: "target", loader: "first", url: "https://example.test/" })
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<style>@page{size:4in 5in}</style><p>x", "https://example.test/")
+    p.wait(.Load, 2000)?
+    for (prefer, want) in [("false", "/MediaBox [0 0 612 792]"), ("true", "/MediaBox [0 0 288 360]")] {
+        let made = print_pdf(mut c, mut p, std.json.Value.parse("{\"paperWidth\":8.5,\"paperHeight\":11,\"preferCSSPageSize\":$prefer}")?)?
+        let bytes = from_base64(j_str(std.json.Value.parse(made)?, "data"))?
+        assert std.text.from_utf8_lossy(bytes).contains(want)
+    }
+}
