@@ -19,3 +19,13 @@ test "computed filters have numbers, defaults and a colour" {
         assert computed_text(s, a, .None, "backdrop-filter") == c.1
     }
 }
+
+test "the shadow of a computed filter keeps a current colour that sRGB cannot hold" {
+    let d = dom.Document.new()
+    let a = d.create_element("div")
+    d.append(d.root, a)
+    d.set_attr(a, base.atom.STYLE, "color:color(display-p3 1 0 0); filter:drop-shadow(1px 2px)")
+    let e = Engine.new(Media {})
+    let s = e.style_all(mut d)
+    assert computed_text(s, a, .None, "filter") == "drop-shadow(color(display-p3 1 0 0) 1px 2px 0px)"
+}

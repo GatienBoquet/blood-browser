@@ -112,7 +112,10 @@ priv fn long_text(s: Styles, id: u32, prop_id: u16) -> str {
             return "visible"
         }
         prop.FILTER | prop.BACKDROP_FILTER => if id < s.resolved.len() && inherited(s, id, p) is .Some(v) {
-            return val_text(settled_filter(v, ColorCtx { dark: t.dark, cur: Paint { c: t.color } }))
+            // Bytes hold only sRGB: a wider colour is in the resolved value.
+            let cur = Paint { c: t.color }
+            if inherited(s, id, prop.COLOR) is .Some(Val.Wide(w)) { cur.wide = .Some(w) }
+            return val_text(settled_filter(v, ColorCtx { dark: t.dark, cur }))
         }
         prop.OVERFLOW_X => return overflow_text(b.overflow_x)
         prop.OVERFLOW_Y => return overflow_text(b.overflow_y)
