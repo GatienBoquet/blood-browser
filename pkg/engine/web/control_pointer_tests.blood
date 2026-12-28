@@ -43,3 +43,12 @@ test "pointer: closedby any light-dismisses matched backdrop presses only" {
     p.click("#in")?
     assert p.evaluate("d.open")? == "true"
 }
+
+test "pointer: a command event says which command and which button" {
+    let p = input_page("<button id=x commandfor=t command=--spin>go</button><div id=t></div>")?
+    defer p.close()
+    let _ = p.evaluate("var L=[];document.querySelector('#t').addEventListener('command',e=>L.push(e.command,e.source.id,e.constructor.name,e.bubbles,e.cancelable))")?
+    p.click("#x")?
+    assert p.evaluate("L.join()")? == "\"--spin,x,CommandEvent,false,true\""
+    assert p.evaluate("(e=>[e.command,e.source,e.type].join())(new CommandEvent('q',{command:'c'}))")? == "\"c,,q\""
+}
