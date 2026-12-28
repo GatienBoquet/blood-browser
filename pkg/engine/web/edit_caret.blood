@@ -305,6 +305,28 @@ priv fn caret_line(mut h: Host, c: Spots, k: u64, down: bool) -> u64 {
     best
 }
 
+/// How many lines Page Up and Page Down go: seven eighths of what shows of the text. None in a field of one line.
+priv fn caret_page(mut h: Host, c: Spots) -> Option<u64> {
+    let n = c.tail.node
+    if c.field && !h.doc.is_element(n, base.atom.TEXTAREA) { return .None }
+    h.ensure_layout()
+    let at = n
+    while at.is_some() && !scrolls(h, at) && !(c.field && at == n) { at = h.doc.at(at).parent }
+    let height = h.view.size.h
+    if at.is_some() && at.ix < h.view.tree.of_node.len() {
+        let b = h.view.tree.of_node[at.ix]
+        if b != layout.NONE { height = h.view.tree.boxes[b].h - h.view.tree.boxes[b].border.t - h.view.tree.boxes[b].border.b }
+    }
+    if !(h.doc.at(n).kind is .Element) { n = h.doc.at(n).parent }
+    let id = css.style_id(h.view.styles, n, .None)
+    if id >= h.view.styles.pool.len() { return .None }
+    let t = h.view.styles.pool[id].text
+    if t >= h.view.styles.texts.len() { return .None }
+    let size = h.view.styles.texts[t].size
+    let line = match h.view.styles.texts[t].line_height { .Normal => size * 1.2, .Number(v) => v * size, .Px(v) => v }
+    .Some((height * 0.875 / std.f32.max(line, 1.0)).to_u64())
+}
+
 /// Where `key` takes the caret from `k`, or nothing if it isn't a key that moves it.
 priv fn caret_move(mut h: Host, c: Spots, k: u64, key: str, word: bool) -> Option<u64> {
     match key {
@@ -312,6 +334,11 @@ priv fn caret_move(mut h: Host, c: Spots, k: u64, key: str, word: bool) -> Optio
         "ArrowRight" => .Some(if word { caret_word(c, k, true) } else { caret_step(c, k, true) })
         "ArrowUp" => .Some(caret_line(mut h, c, k, false))
         "ArrowDown" => .Some(caret_line(mut h, c, k, true))
+        "PageUp" | "PageDown" if !word => {
+            let to = k
+            for _ in 0..caret_page(mut h, c)? { to = caret_line(mut h, c, to, key == "PageDown") }
+            .Some(to)
+        }
         "Home" => .Some(if word { 0 } else { line_from(mut h, c, k) })
         "End" => .Some(if word { c.list.len() } else { line_to(mut h, c, k) })
         _ => .None

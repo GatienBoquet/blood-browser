@@ -1,5 +1,21 @@
 namespace web
 
+test "Page Down and Page Up move the caret of a text area by a page of lines" {
+    let p = input_page("<textarea id=t style='height:100px;padding:0;border:0;font:16px/20px monospace'></textarea><input id=i value=hello>")?
+    defer p.close()
+    let _ = p.evaluate("var t=document.querySelector('#t'),line=()=>t.value.slice(0,t.selectionEnd).split('\\n').length-1;t.value=Array.from({length:12},(_,i)=>'line'+i).join('\\n');t.focus();t.setSelectionRange(2,2)")?
+    let seen = ""
+    for key in ["PageDown", "PageDown", "PageUp", "Shift+PageDown", "PageDown", "PageDown"] {
+        p.press(key)?
+        seen.push(p.evaluate("line()+(t.selectionStart===t.selectionEnd?' ':'+ ')")?.replace("\"", ""))
+    }
+    assert seen == "4 8 4 8+ 11 11 "
+    assert p.evaluate("t.selectionEnd===t.value.length")? == "true"
+    let _ = p.evaluate("var i=document.querySelector('#i');i.focus();i.setSelectionRange(2,2)")?
+    p.press("PageDown")?
+    assert p.evaluate("i.selectionStart")? == "2"
+}
+
 test "single select navigation skips hidden and disabled entries without wrapping or conflating equal values" {
     let p = input_page("<select id=s><option>one</option><option disabled>two</option><optgroup disabled><option>three</option></optgroup><option hidden>four</option><option value=x>five</option><option value=x>six</option></select>")?
     defer p.close()
