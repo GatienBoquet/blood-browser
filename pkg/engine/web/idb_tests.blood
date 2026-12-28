@@ -166,3 +166,23 @@ test "waiting writer blocks new readers; readers with compatible scopes may over
     rt.run_jobs()?
     assert win_eval(mut rt,"order.join()==='a,b,w,first'")? == js.TRUE
 }
+
+test "a cursor cannot update its record under another key" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.doc.url = "https://idb.test/"
+    install_bindings(mut rt,false)
+    let _ = win_eval(mut rt,"""
+        var r=indexedDB.open('db'),errors=[],all;
+        r.onupgradeneeded=()=>{const s=r.result.createObjectStore('s',{keyPath:'id'});s.add({id:1});s.add({id:2})};
+        r.onsuccess=()=>{
+          const s=r.result.transaction('s','readwrite').objectStore('s'),q=s.openCursor();
+          q.onsuccess=()=>{
+            for(const v of [{id:2,bad:1},{}]) try{q.result.update(v)}catch(e){errors.push(e.name)}
+            q.result.update({id:1,ok:1}).onsuccess=()=>s.getAll().onsuccess=e=>all=JSON.stringify(e.target.result);
+          }
+        }
+        """)?
+    rt.run_jobs()?
+    assert win_eval(mut rt,"errors.join()==='DataError,DataError' && all==='[{\"id\":1,\"ok\":1},{\"id\":2}]'")? == js.TRUE
+}

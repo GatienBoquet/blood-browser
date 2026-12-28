@@ -149,8 +149,8 @@ pub fn IDBCursor_delete(mut rt: js.Runtime, this: Handle) -> Handle fails { js.T
 pub fn IDBCursor_update(mut rt: js.Runtime, this: Handle, value: js.Value) -> Handle fails { js.Throw } {
     let store = Handle { ix: unwrap(rt, rt.host.slots.idb_cursor.at[this.ix].store).ix }
     let key = IDBCursor_primary_key(mut rt, this)?
-    let x = if IDBObjectStore_key_path(mut rt, store).is_null() { key } else { js.UNDEFINED }
-    let req = IDBObjectStore_put(mut rt, store, value, x)?
+    let inline = !IDBObjectStore_key_path(mut rt, store).is_null()
+    let req = put_record(mut rt, store, value, if inline { js.UNDEFINED } else { key }, false, if inline { key } else { js.UNDEFINED })?
     let source = wrap_idb_cursor(mut rt,this)
     rt.host.slots.idb_request.at[req.ix].source = source
     req
