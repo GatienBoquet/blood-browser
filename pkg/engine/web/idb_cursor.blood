@@ -51,6 +51,10 @@ pub fn IDBObjectStore_create_index(mut rt: js.Runtime, this: Handle, name: str, 
         if idx.name == name { fail win_error(mut rt, "ConstraintError", "Duplicate index") }
     }
     rt.host.slots.idb_database.at[db].stores[i].indexes.push(IdbIndexDef { name: base.own(name), path: path.clone(), unique: opts.unique, multi: opts.multi_entry })
+    if opts.unique {
+        let source = wrap_idb_object_store(mut rt, this)
+        let _ = enqueue_idb(mut rt, this, source, .Unique { path: path.clone(), multi: opts.multi_entry })
+    }
     IDBObjectStore_index(mut rt, this, name)?
 }
 pub fn IDBObjectStore_delete_index(mut rt: js.Runtime, this: Handle, name: str) fails { js.Throw } {

@@ -74,7 +74,7 @@ pub fn IDBRequest.trace(r: IDBRequest, mut m: Trace) {
             .Put { data,key,.. } => { m.value(data); m.value(key) }
             .Erase(range) => IDBKeyRange.trace(range,mut m)
             .Read { range,.. } => IDBKeyRange.trace(range,mut m)
-            .Clear => {}
+            .Clear | .Unique { .. } => {}
         }
     }
     m.value(r.result)
@@ -290,6 +290,8 @@ priv fn idb_job(mut rt: js.Runtime, kind: u32, value: js.Value) fails { js.Throw
     let tx = rt.host.slots.idb_request.at[i].tx
     let t = unwrap(rt, tx).ix
     let work = std.mem.replace(mut rt.host.slots.idb_request.at[i].work,.None)
+    // The page has no request for this one, so it gets no event: a failure only aborts the upgrade.
+    let hidden = work is .Some(.Unique { .. })
     if !rt.host.slots.idb_transaction.at[t].abort && move work is .Some(op) {
         let result = execute_idb(mut rt,t,value,move op) catch {
             js.Throw { v } => { rt.host.slots.idb_request.at[i].error = v; js.UNDEFINED }
@@ -313,7 +315,7 @@ priv fn idb_job(mut rt: js.Runtime, kind: u32, value: js.Value) fails { js.Throw
     rt.host.slots.idb_request.at[i].done = true
     let failed = rt.host.slots.idb_request.at[i].error != js.NULL
     rt.host.slots.idb_transaction.at[t].turn = rt.host.platform.realm.idb_turn
-    let ok = idb_fire(mut rt, value, if failed { "error" } else { "success" })
+    let ok = hidden || idb_fire(mut rt, value, if failed { "error" } else { "success" })
     if failed && ok && !rt.host.slots.idb_transaction.at[t].abort {
         rt.host.slots.idb_transaction.at[t].error = rt.host.slots.idb_request.at[i].error
         rt.host.slots.idb_transaction.at[t].abort = true
