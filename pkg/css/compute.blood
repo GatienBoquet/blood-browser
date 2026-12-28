@@ -381,6 +381,8 @@ priv fn finish_box(mut b: ComputedStyle, parent: Display, root: bool, resolution
     }
     // Such a section keeps to itself whether its contents are skipped or not: layout, paint and style.
     if b.content_visibility_auto { b.contain |= 14 }
+    // Contents that are always skipped have no say in its size either.
+    if b.content_visibility_hidden { b.contain |= 15 }
 }
 /// Keep flex-* in specified values, but compute it to the equivalent flow-*
 /// position, preserving any overflow alignment prefix.
