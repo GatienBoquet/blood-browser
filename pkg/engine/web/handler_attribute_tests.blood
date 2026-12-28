@@ -81,3 +81,10 @@ test "handler attributes: popup print follows every enforced response sandbox" {
         assert p.host.parked[popup].view.no_modals == (policy != permit)
     }
 }
+
+test "handler attributes: globals named d and f are the page's own" {
+    let p = input_page("<script>var L=[],d={go(){L.push('go')}};function f(){L.push('f')}</script><button id=a onclick='f();d.go()'>a</button><form name=q><input name=n value=v><button id=b type=button onclick='f();d.go();L.push(n.value,method,readyState.length>0)'>b</button></form>")?
+    defer p.close()
+    assert p.evaluate("document.querySelector('#a').click();L.join(' ')")? == "\"f go\""
+    assert p.evaluate("L=[];document.querySelector('#b').click();L.join(' ')")? == "\"f go v get true\""
+}
