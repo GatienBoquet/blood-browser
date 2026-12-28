@@ -178,6 +178,8 @@ priv fn report_at(mut rt: js.Runtime, seen: js.Value, source: u32, move loc: Opt
         return
     }
     let text = if v.is_object() && !rt.terminated { preview(mut rt, v, 0) } else { rt.describe(v) }
+    // The page gets the text of what was thrown. The preview is for the console.
+    let said = if v.is_object() && !rt.terminated && rt.class_of(v) != js.CLASS_ERROR { rt.describe(v) } else { text.clone() }
     let filename = if source < rt.host.view.scripts.items.len() && rt.host.view.scripts.items[source].external {
         rt.host.view.scripts.items[source].url.clone()
     } else { rt.host.doc.url.clone() }
@@ -189,7 +191,7 @@ priv fn report_at(mut rt: js.Runtime, seen: js.Value, source: u32, move loc: Opt
         line = place.1
         col = place.2
     }
-    let init = ErrorEventInit { base: EventInit { cancelable: true }, message: "Uncaught $text", filename: filename.clone(), lineno: line, colno: col, error: v }
+    let init = ErrorEventInit { base: EventInit { cancelable: true }, message: "Uncaught $said", filename: filename.clone(), lineno: line, colno: col, error: v }
     let h = ErrorEvent_new(mut rt, "error", init)
     rt.host.slots.event.at[h.ix].only = world_number(rt)
     if dispatch_event(mut rt, global, h, true) {
