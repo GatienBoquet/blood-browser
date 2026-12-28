@@ -165,6 +165,14 @@ test "Intl script and syllable ordering" {
     verify_script("'ز'.localeCompare('ك','ar')","-1")?
 }
 
+test "Intl.DisplayNames knows the common regional languages" {
+    let f = "let f=(l,...n)=>{let d=new Intl.DisplayNames(l,{type:'language'});return n.map(x=>d.of(x)).join('|')};"
+    verify_script("${f}f('en','fr-CA','en-AU','es-MX','es-419','de-CH','sr-Latn')","Canadian French|Australian English|Mexican Spanish|Latin American Spanish|Swiss High German|Serbian (Latin)")?
+    verify_script("${f}f('fr','fr-CA','es-419','nl-BE')","français canadien|espagnol d’Amérique latine|flamand")?
+    verify_script("new Intl.DisplayNames('en',{type:'region'}).of('419')","Latin America")?
+    verify_script("new Intl.DisplayNames('en',{type:'language',languageDisplay:'standard'}).of('fr-CA')","French (Canada)")?
+}
+
 test "Intl.DisplayNames region aliases use the long fallback" {
     verify_script("new Intl.DisplayNames('en',{type:'region',style:'short'}).of('UK')","United Kingdom")?
     verify_script("new Intl.DisplayNames('en',{type:'region',style:'short'}).of('GB')","UK")?
