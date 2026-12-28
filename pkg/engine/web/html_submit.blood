@@ -84,8 +84,9 @@ pub fn html_entries(rt: js.Runtime, form: base.NodeId, submitter: base.NodeId, c
             if n != submitter { continue }
             if t == "image" {
                 let prefix = if name.is_empty() { "" } else { "$name." }
-                out.push(HtmlEntry { key: "${prefix}x", value: "0" })
-                out.push(HtmlEntry { key: "${prefix}y", value: "0" })
+                let spot = if rt.host.html_api.fields.get_view(html_key(rt.host, n)) is .Some(i) { rt.host.html_api.data[i.to_owned()].spot } else { (0, 0) }
+                out.push(HtmlEntry { key: "${prefix}x", value: "${spot.0}" })
+                out.push(HtmlEntry { key: "${prefix}y", value: "${spot.1}" })
                 continue
             }
         }

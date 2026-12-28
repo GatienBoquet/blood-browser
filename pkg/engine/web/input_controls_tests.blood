@@ -47,3 +47,15 @@ test "input: submitted fields reflect dirty state and external form ownership" {
     """)?
     assert actual == "\"hi/on/b/changed\""
 }
+
+test "input: an image button sends where it was clicked" {
+    let p = input_page("<form><input type=image id=x name=map alt=map></form>")?
+    defer p.close()
+    let _ = p.evaluate("""
+    var seen=[],el=document.querySelector('#x');
+    el.form.onsubmit=e=>{e.preventDefault();seen.push([...new FormData(el.form,e.submitter)].join(' '))};
+    """)?
+    p.click_at(23.0, 24.0)?
+    let _ = p.evaluate("el.click()")?
+    assert p.evaluate("seen.join('|')")? == "\"map.x,13 map.y,14|map.x,0 map.y,0\""
+}
