@@ -26,6 +26,23 @@ test "page hands the full module graph to JS and resumes a dynamic request" {
     assert asked.len() == 6 && asked[4].url == "https://example.test/far.js" && asked[5].url == "https://example.test/near.js"
 }
 
+test "import() says what is wrong with a module that came" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.module_loader = .Some(page_module_loader())
+    rt.host.o.scripts = true
+    rt.host.set_content("<p>hi", "https://example.test/")
+    let _ = rt.eval_script("let out = []; for (const m of ['wrong', 'bare', 'gone']) import(`./$${m}.js`).catch(e => out.push(e.name + ': ' + e.message))", "https://example.test/")?
+    rt.run_jobs()?
+    assert rt.host.view.scripts.items.len() == 3
+    script_response(mut rt.host, 0, 200, "text/javascript", "let a; let a", .None)
+    script_response(mut rt.host, 1, 200, "text/javascript", "import 'react'", .None)
+    script_response(mut rt.host, 2, 404, "text/javascript", "", .None)
+    for i in 0u32..3 { eval_module(mut rt, i)? }
+    rt.run_jobs()?
+    assert rt.eval_script("out[0].startsWith('SyntaxError: ') && out[1].startsWith('TypeError: Failed to resolve module specifier \"react\"') && out[2] === 'TypeError: Failed to fetch dynamically imported module: https://example.test/gone.js'", "after.js")? == js.TRUE
+}
+
 test "a module that didn't come is the element's affair, one with wrong code or a throw is an uncaught error" {
     let rt = js.Runtime.new()?
     defer rt.close()

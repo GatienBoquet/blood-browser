@@ -166,7 +166,11 @@ priv fn eval_module(mut rt: js.Runtime, ix: u32) fails { js.Throw } {
     rt.host.view.scripts.items[ix].importing = false
     for k in order {
         if rt.host.view.scripts.items[k].state is .Failed {
-            if importing { rt.finish_imports(ix, name, false); return }
+            if importing {
+                let fault = rt.host.view.scripts.items[k].fault.clone()
+                rt.finish_imports(ix, name, false, fault)
+                return
+            }
             let .Some(why) = rt.host.view.scripts.items[k].fault.clone() else { fail rt.type_error("module load failed") }
             if why.0 { fail rt.syntax_error(why.1) }
             fail rt.type_error(why.1)

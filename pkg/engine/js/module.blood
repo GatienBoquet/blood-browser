@@ -629,7 +629,8 @@ priv fn import_job(mut rt: Runtime, p: Value, url: str, json: bool, phase: u32) 
     fulfill_import(mut rt, p, url, json, phase)?
 }
 
-pub fn Runtime.finish_imports(mut rt: Runtime, token: u32, url: str, ok: bool) {
+/// `fault` says what is wrong with a graph that did come, and whether it is the syntax.
+pub fn Runtime.finish_imports(mut rt: Runtime, token: u32, url: str, ok: bool, fault: Option<(bool, str)> = .None) {
     let .Some(requests) = rt.modules.waiting.remove(token) else { return }
     for item in requests {
         let previous_realm = rt.realm
@@ -639,7 +640,10 @@ pub fn Runtime.finish_imports(mut rt: Runtime, token: u32, url: str, ok: bool) {
         if ok {
             fulfill_import(mut rt, p, url, item.json, item.phase) catch { Throw { v } => rt.reject(p, v) }
         } else {
-            let e = rt.type_error("Failed to fetch dynamically imported module: $url")
+            let e = match fault {
+                .Some(why) => if why.0 { rt.syntax_error(why.1) } else { rt.type_error(why.1) }
+                .None => rt.type_error("Failed to fetch dynamically imported module: $url")
+            }
             rt.reject(p, e.v)
         }
         rt.unroot(item.promise)
