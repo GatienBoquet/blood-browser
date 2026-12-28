@@ -145,7 +145,11 @@ priv fn ic_render_number(c: IC, move d: ICDecimal) -> Vec<ICPart> {
                 exp = -exp
             }
             ic_add(mut out,"exponentInteger",ic_local_digits("$exp",nu))
-        } else if mag.1 != "" { out = ic_wrap(move out,mag.1,"compact") }
+        } else if mag.1 != "" {
+            // A form for exactly 1 has no number in it: "mille", not "1 mille".
+            let one = r.whole == "1" && r.fraction == "" && mag.1.contains("~=")
+            out = ic_wrap(move out,ic_variant(mag.1,if one { "=" } else { ic_category(c,r) }),"compact")
+        }
     }
     let sign = ic(c,"signDisplay")
     let zero = r.zero && d.special != "infinity"
