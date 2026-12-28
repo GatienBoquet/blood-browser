@@ -283,8 +283,36 @@ priv fn key_default(mut rt: js.Runtime, n: base.NodeId, k: KeyStroke) {
         return
     }
     if editing_host { rich_key(mut rt, n, k); return }
-    if tag != "textarea" && !(typ is "text" | "password" | "search" | "url" | "email" | "tel" | "number") { control_key(mut rt, n, typ, k); return }
+    if tag != "textarea" && !(typ is "text" | "password" | "search" | "url" | "email" | "tel" | "number") {
+        control_key(mut rt, n, typ, k)
+        // Controls keep the keys that work them.
+        let own = if tag == "input" { typ == "range" || !(k.key is "PageUp" | "PageDown") } else { tag is "audio" | "video" || (k.key == " " && tag is "button" | "summary") }
+        if !own { scroll_key(mut rt, n, k) }
+        return
+    }
+    if tag == "input" && k.key is "PageUp" | "PageDown" { scroll_key(mut rt, n, k); return }
     edit_key(mut rt, n, k)
+}
+
+/// Keys that nothing else took scroll what is around them, by the steps Chrome uses.
+priv fn scroll_key(mut rt: js.Runtime, n: base.NodeId, k: KeyStroke) {
+    if k.ctrl || k.alt || k.meta || (k.shift && k.key != " ") { return }
+    let back = k.key is "PageUp" | "Home" | "ArrowUp" | "ArrowLeft" || (k.key == " " && k.shift)
+    if !back && !(k.key is "PageDown" | "End" | "ArrowDown" | "ArrowRight" | " ") { return }
+    rt.host.ensure_layout()
+    let step: f32 = 40.0
+    if k.key is "Home" | "End" { step = 10_000_000.0 } else if k.key is "PageUp" | "PageDown" | " " {
+        let page = rt.host.view.size.h
+        let at = n
+        while at.is_some() {
+            if scrolls(rt.host, at) { page = Element_client_height(mut rt, at).to_f32(); break }
+            at = rt.host.doc.at(at).parent
+        }
+        step = page * 0.875
+    }
+    if back { step = 0.0 - step }
+    let sideways = k.key is "ArrowLeft" | "ArrowRight"
+    let _ = wheel_scroll(mut rt.host, n, base.Point { x: if sideways { step } else { 0.0 }, y: if sideways { 0.0 } else { step } })
 }
 
 /// The kind of edit a key makes, "" for none.

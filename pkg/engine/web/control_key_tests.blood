@@ -22,3 +22,24 @@ test "single select navigation skips hidden and disabled entries without wrappin
     p.press("ArrowDown")?
     assert p.evaluate("sel.selectedIndex")? == "0"
 }
+
+test "keys that nothing takes scroll the page, or the box around the focus" {
+    let p = input_page("<body style='margin:0;height:3000px'><button id=b>b</button><input id=i><div id=d tabindex=0 style='height:100px;overflow:auto'><p style='height:900px'></p></div>")?
+    defer p.close()
+    let seen = ""
+    for key in ["PageDown", " ", "ArrowDown", "Shift+ ", "End", "PageUp", "Home"] {
+        p.press(key)?
+        let y = p.evaluate("Math.round(scrollY)")?
+        seen.push("$y ")
+    }
+    assert seen == "560 1120 1160 600 2360 1800 0 "
+    let _ = p.evaluate("document.querySelector('#d').focus()")?
+    p.press("PageDown")?
+    assert p.evaluate("[document.querySelector('#d').scrollTop > 80, scrollY].join()")? == "\"true,0\""
+    // A button keeps the space bar and a field its arrows. What a listener cancels does nothing.
+    p.press_on("#b", " ")?
+    p.press_on("#i", "ArrowDown")?
+    let _ = p.evaluate("document.activeElement.blur(); onkeydown = e => e.preventDefault()")?
+    p.press("PageDown")?
+    assert p.evaluate("scrollY")? == "0"
+}
