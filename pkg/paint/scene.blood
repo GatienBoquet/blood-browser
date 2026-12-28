@@ -246,12 +246,11 @@ priv fn stack_items(tree: layout.Tree, doc: dom.Document, st: css.Styles, mut sc
                     overlays.push((top,ix))
                 } else {
                     sc.items[ctx].kids.push(ix)
-                    // The root already paints into the canvas. For other
-                    // contexts only allocate a surface when a direct item
-                    // blends, not for every transform or non-auto z-index.
-                    if ctx != 0 && blends {
+                    // Only allocate a surface when a direct item blends,
+                    // not for every transform or non-auto z-index.
+                    if blends {
                         sc.items[ctx].blend_backdrop = true
-                        sc.items[ctx].changes_canvas = true
+                        if ctx != 0 { sc.items[ctx].changes_canvas = true }
                     }
                 }
                 item = ix

@@ -174,8 +174,13 @@ pub fn render_jobs(mut cache:Cache,tree:layout.Tree,doc:dom.Document,styles:css.
     } else { o.backdrop }
     if !white || scene.dark_canvas { p.c.fill_rect(grow(page, 1.0), backdrop) }
     if tree.boxes.len() > 0 {
+        // Elements blend with the page, not with what is behind it.
+        // An opaque page hides that, and then needs no surface of its own.
+        let alone = v.scene.items[0].blend_backdrop && (v.scene.canvas_bg == NONE || style(v,v.scene.canvas_bg).background.a != 255)
+        if alone { p.c.push_layer(1.0,.SrcOver,[]) }
         paint_canvas(mut p, mut db, v, page)
         paint_item(mut p, mut db, v, 0, 0)
+        if alone { p.c.pop_layer() }
     }
     p.cache.pending.clear()
     cache = move p.cache
