@@ -459,3 +459,24 @@ test "every line of a list item in quirks mode has the height of the item's own 
         assert rect(t,body).h == (if item { 60.0 } else { 28.0 })
     }
 }
+
+test "spaces that hang at the end of a pre-wrap line are nothing to scroll to" {
+    // The text, the white space, and whether something sticks out of a box of 60.
+    for (text,ws,wide) in [("ab cd          ef",css.WhiteSpace.PreWrap,false), ("ab          ",css.WhiteSpace.PreWrap,false), ("ab          \nef",css.WhiteSpace.PreWrap,false),
+            ("ab          ",css.WhiteSpace.Pre,true), ("ab incomprehensibilities     ef",css.WhiteSpace.PreWrap,true)] {
+        for inner in [false,true] {
+            let p = page()
+            p.s.texts[0].white_space = ws
+            let s = style(.Block)
+            s.width = px(60.0)
+            s.overflow_x = .Auto
+            s.overflow_y = .Auto
+            let root = add(mut p,0,move s)
+            let host = if inner { add(mut p,root,style(.Inline)) } else { root }
+            let _ = words(mut p,host,text)
+            let t = solve(p)
+            let b = t.of_node[root]
+            assert (t.boxes[b].scroll_w > 60.0) == wide
+        }
+    }
+}
