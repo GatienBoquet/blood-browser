@@ -20,6 +20,8 @@ pub struct FlexItem {
     pub until:u64 = 0
     pub size:f32 = 0.0
     pub ascent:f32 = 0.0
+    /// Below the last baselines that the items of the line share.
+    pub below:f32 = 0.0
     /// The automatic minimum isn't measured yet: it only matters if the item has to shrink.
     pub late:bool = false
     pub free:bool = false
@@ -470,6 +472,8 @@ pub fn Ctx.layout_flex(mut c:Ctx,b:u32,w:f32,h:f32,ph:f32,lo:f32,hi:f32) -> f32 
         let size:f32 = 0.0
         let ascent:f32 = -std.f32.INFINITY
         let descent:f32 = -std.f32.INFINITY
+        let above:f32 = -std.f32.INFINITY
+        let below:f32 = -std.f32.INFINITY
         for i in from..j {
             let a = c.flex[i]
             if row {
@@ -479,7 +483,11 @@ pub fn Ctx.layout_flex(mut c:Ctx,b:u32,w:f32,h:f32,ph:f32,lo:f32,hi:f32) -> f32 
                     let transfer = flex_image_height(c,a.b,a.target,ph)
                     a.cross = if transfer.is_nan() { c.height_at(a.b,a.target,w,ph) } else { transfer }
                 }
-                if a.align is .Baseline | .LastBaseline {
+                if a.align is .LastBaseline && !flip {
+                    let last = or_else(c.t.boxes[a.b].last_baseline,a.cross)
+                    above = fmax(above,a.start + last)
+                    below = fmax(below,a.end + a.cross - last)
+                } else if a.align is .Baseline | .LastBaseline {
                     a.baseline = or_else(c.t.boxes[a.b].baseline,a.cross)
                     ascent = fmax(ascent,a.start + a.baseline)
                     descent = fmax(descent,a.end + a.cross - a.baseline)
@@ -500,11 +508,12 @@ pub fn Ctx.layout_flex(mut c:Ctx,b:u32,w:f32,h:f32,ph:f32,lo:f32,hi:f32) -> f32 
             }
             size = fmax(size,a.cross + a.start + a.end)
         }
-        size = fmax(size,ascent + descent)
+        size = fmax(fmax(size,ascent + descent),above + below)
         if !wrap && !cross.is_nan() { size = cross }
         c.flex[from].size = size
         c.flex[from].until = j
         c.flex[from].ascent = ascent
+        c.flex[from].below = below
         if lines > 0 { used += cg }
         used += size
         lines += 1
@@ -546,6 +555,9 @@ pub fn Ctx.layout_flex(mut c:Ctx,b:u32,w:f32,h:f32,ph:f32,lo:f32,hi:f32) -> f32 
             let after = flex_auto(c,x,!row,!flip)
             let delta = if before || after {
                 if before { if after { half(fmax(rem,0.0)) } else { fmax(rem,0.0) } } else { 0.0 }
+            } else if row && a.align is .LastBaseline && !flip {
+                // Together at the end of the line.
+                size - line.below - or_else(c.t.boxes[x].last_baseline,a.cross) - a.start
             } else if !a.baseline.is_nan() { line.ascent - a.baseline - a.start } else { distribute(a.align,rem,1,cross_reverse).0 }
             let u = if rev { main - pos - a.target } else { pos }
             let v = line_at + a.start + delta
