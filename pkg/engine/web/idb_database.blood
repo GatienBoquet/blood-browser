@@ -306,6 +306,7 @@ priv fn idb_job(mut rt: js.Runtime, kind: u32, value: js.Value) fails { js.Throw
     if rt.host.slots.idb_request.at[i].advance is .Some(next) {
         let c = unwrap(rt,rt.host.slots.idb_request.at[i].result)
         if c.cls == CLS_IDB_CURSOR || c.cls == CLS_IDB_CURSOR_WITH_VALUE {
+            while next < rt.host.slots.idb_cursor.at[c.ix].results.len() && !cursor_row_lives(mut rt, c.ix, next) { next += 1 }
             rt.host.slots.idb_cursor.at[c.ix].at = next
             rt.host.slots.idb_cursor.at[c.ix].cache = [js.EMPTY;3]
             if next >= rt.host.slots.idb_cursor.at[c.ix].results.len() { rt.host.slots.idb_request.at[i].result = js.NULL }

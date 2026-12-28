@@ -112,6 +112,34 @@ test "IDB cursor retains its current row during advance, and indexes file proper
     assert win_eval(mut rt,"log==='ab'")? == js.TRUE
 }
 
+test "a cursor skips records deleted since it opened and shows changed ones" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.doc.url = "https://idb.test/"
+    install_bindings(mut rt,false)
+    let _ = win_eval(mut rt,"""
+        var r=indexedDB.open('db'),rows=[],byIndex=[];
+        r.onupgradeneeded=()=>{const s=r.result.createObjectStore('s');s.createIndex('n','n');for(let i=0;i<5;i++)s.add({n:i},i)};
+        r.onsuccess=()=>{
+          const t=r.result.transaction('s','readwrite'),s=t.objectStore('s'),q=s.openCursor();
+          q.onsuccess=()=>{
+            const c=q.result;
+            if(c){rows.push(c.key+':'+c.value.n);if(c.key===0){s.delete(1);s.put({n:20},2);s.delete(4)}c.continue();return}
+            const i=s.index('n').openCursor();
+            i.onsuccess=()=>{
+              const c=i.result;
+              if(!c)return;
+              byIndex.push(c.key);
+              if(c.key===0){s.put({n:-1},3)}
+              c.continue();
+            }
+          }
+        }
+        """)?
+    rt.run_jobs()?
+    assert win_eval(mut rt,"rows.join()==='0:0,2:20,3:3' && byIndex.join()==='0,20'")? == js.TRUE
+}
+
 test "inactive cursor outranks a reverted object store" {
     let rt = js.Runtime.new()?
     defer rt.close()

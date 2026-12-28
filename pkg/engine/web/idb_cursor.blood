@@ -107,6 +107,39 @@ pub fn IDBCursor_key(mut rt: js.Runtime, this: Handle) -> js.Value fails { js.Th
 pub fn IDBCursor_primary_key(mut rt: js.Runtime, this: Handle) -> js.Value fails { js.Throw } { cursor_field(mut rt, this, 1)? }
 pub fn IDBCursorWithValue_value(mut rt: js.Runtime, this: Handle) -> js.Value fails { js.Throw } { cursor_field(mut rt, this, 2)? }
 
+/// The rows were read when the cursor opened. Whether the one at `at` is still there; its value is made current.
+priv fn cursor_row_lives(mut rt: js.Runtime, cursor: u32, at: u64) -> bool {
+    let c: view IDBCursor = rt.host.slots.idb_cursor.at[cursor]
+    // Each stands for all records with its key. Another one could take its place.
+    if c.direction.ends_with("unique") { return true }
+    let hit: view IdbHit = c.results[at]
+    let bytes = hit.bytes.clone()
+    let primary = hit.primary
+    let source = unwrap(rt, c.source)
+    let store = unwrap(rt, c.store).ix
+    let db = rt.host.slots.idb_object_store.at[store].db
+    let s = rt.host.slots.idb_object_store.at[store].store
+    let wanted = idb_bytes(mut rt, primary) catch { js.Throw { .. } => return false }
+    let lo: u64 = 0
+    let hi = rt.host.slots.idb_database.at[db].stores[s].rows.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if key_order(rt.host.slots.idb_database.at[db].stores[s].rows[mid].bytes, wanted) < 0 { lo = mid + 1 } else { hi = mid }
+    }
+    if lo >= rt.host.slots.idb_database.at[db].stores[s].rows.len() || key_order(rt.host.slots.idb_database.at[db].stores[s].rows[lo].bytes, wanted) != 0 { return false }
+    let value = rt.host.slots.idb_database.at[db].stores[s].rows[lo].value
+    if source.cls == CLS_IDB_INDEX {
+        let path = rt.host.slots.idb_index.at[source.ix].path.clone()
+        let multi = rt.host.slots.idb_index.at[source.ix].multi
+        let keys = index_keys(mut rt, value, path, multi) catch { js.Throw { .. } => return false }
+        let found = false
+        for pair in keys { if pair.1 == bytes { found = true; break } }
+        if !found { return false }
+    }
+    rt.host.slots.idb_cursor.at[cursor].results[at].value = value
+    true
+}
+
 priv fn cursor_move(mut rt: js.Runtime, h: Handle, step: u32, key: js.Value) fails { js.Throw } {
     if step == 0 { fail rt.type_error("Expected a positive count") }
     let store = Handle { ix: unwrap(rt, rt.host.slots.idb_cursor.at[h.ix].store).ix }
