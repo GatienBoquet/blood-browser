@@ -36,3 +36,22 @@ test "frame name lookup uses tree order and excludes detached owners" {
     assert frame_named(h, "missing") == NO_SLOT
     h.view.frames.clear()
 }
+
+test "a document has its named forms, images and embeds as properties" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.set_content("<form name=login><input name=user value=me></form><form name=two></form><form name=two></form><img name=pic><img name=named id=both><img id=only><object id=obj></object><p id=para></p><a name=link></a><form name=title></form>", "https://example.test/")
+    install_bindings(mut rt, false)
+    assert win_eval(mut rt, """
+        let read=()=>document.login, was=read(), f=document.forms[0];
+        let ok=was===f && document.login.user.value==='me' && 'login' in document && document['pic']===document.images[0];
+        ok=ok && document.two.length===2 && document.both===document.images[1] && document.named===document.images[1];
+        ok=ok && document.obj.id==='obj' && !('only' in document) && !('para' in document) && document.link===undefined;
+        // What a document has anyway stays, and so does what the page puts there.
+        ok=ok && document.title==='' && typeof document.querySelector==='function';
+        f.name='signin'; ok=ok && read()===undefined && document.signin===f;
+        document.signin=5; ok=ok && document.signin===5;
+        f.name='login'; ok=ok && read()===f; f.remove();
+        ok && read()===undefined && document.implementation.createHTMLDocument('').two===undefined
+        """)? == js.TRUE
+}

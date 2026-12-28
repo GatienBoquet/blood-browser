@@ -92,3 +92,41 @@ pub fn Window_named_keys(d: dom.Document) -> Vec<str> {
     }
     keys
 }
+
+/// Whether `document[name]` finds this element: by its name, an `<object>` also by its id, and a picture by its id
+/// when it has a name too.
+priv fn doc_named_element(d: dom.Document, n: base.NodeId, name: str) -> bool {
+    if !win_named_element(d, n) { return false }
+    let own: view str = attr_or_empty(d, n, base.atom.NAME)
+    if own == name { return true }
+    let e: view dom.Node = d.at(n)
+    (e.name == base.atom.OBJECT || (e.name == base.atom.IMG && !own.is_empty())) && e.id != base.NO_ATOM && d.atoms.text(e.id) == name
+}
+
+/// `document.loginForm`, or EMPTY. The engine asks for names that neither an HTML document nor its prototypes have,
+/// so that reading `document.body` costs nothing more. Hence an element never hides what a document has anyway.
+pub fn document_named(mut rt: js.Runtime, o: u32, key: js.Key) -> js.Value fails { js.Throw } {
+    if key.is_symbol() || key.is_index() { return js.EMPTY }
+    let r = unwrap(rt, js.Value.object(o))
+    if r.cls != CLS_HTML_DOCUMENT { return js.EMPTY }
+    let name = rt.key_text(key)
+    let .Some(a) = rt.host.doc.atoms.find(name) else { return js.EMPTY }
+    if name.is_empty() || !rt.host.doc.names.contains(a.ix) { return js.EMPTY }
+    let root = r.as_node()
+    let found = base.NO_NODE
+    let at = rt.host.doc.at(root).first
+    while at.is_some() {
+        if doc_named_element(rt.host.doc, at, name) {
+            if found.is_some() {
+                return wrap_html_collection(mut rt, add_html_collection(mut rt, HTMLCollection { f: Found { kind: .DocumentNamed, root, name: a } }))
+            }
+            found = at
+        }
+        at = rt.host.doc.next_in(at, root)
+    }
+    if found.is_none() { return js.EMPTY }
+    if rt.host.doc.is_element(found, base.atom.IFRAME) { return frame_window(mut rt, found)? }
+    wrap_node(mut rt, found)
+}
+/// Whether `document_named` can have something for this object, so that no miss on it may be remembered.
+pub fn has_document_names(rt: js.Runtime, o: u32) -> bool { unwrap(rt, js.Value.object(o)).cls == CLS_HTML_DOCUMENT }
