@@ -99,7 +99,7 @@ priv fn idb_field(mut rt: js.Runtime, data: js.Value, path: str) -> js.Value fai
     v
 }
 
-priv fn put_record(mut rt: js.Runtime, h: Handle, value: js.Value, key: js.Value, add: bool) -> Handle fails { js.Throw } {
+priv fn put_record(mut rt: js.Runtime, h: Handle, value: js.Value, key: js.Value, add: bool, row: js.Value = js.UNDEFINED) -> Handle fails { js.Throw } {
     let _ = check_store(mut rt, h, true)?
     // Serialization can invoke arbitrary getters. They must not be able
     // to queue other requests in this transaction, even if cloning fails.
@@ -114,6 +114,8 @@ priv fn put_record(mut rt: js.Runtime, h: Handle, value: js.Value, key: js.Value
     if path is .Some(p) {
         if !x.is_undefined() { fail win_error(mut rt, "DataError", "Inline keys only") }
         x = path_value(mut rt, data, p)?
+        // A cursor replaces the record it is at, never another one.
+        if !row.is_undefined() && idb_bytes(mut rt, x)? != idb_bytes(mut rt, row)? { fail win_error(mut rt, "DataError", "The key is not the one of the cursor's record") }
     }
     let auto = rt.host.slots.idb_database.at[db].stores[store].auto
     if x.is_undefined() && auto {
