@@ -23,3 +23,16 @@ test "regions in shadow trees scroll, and innerText there is the text as shown" 
     assert run(mut rt, "globalThis.s=h.attachShadow({mode:'open'});s.innerHTML=`<div id=b style='height:100px;overflow:auto'><p style='margin:0;height:300px'>one <b>two</b><br>three</p></div>`;globalThis.b=s.getElementById('b');b.scrollTop=30;b.scrollTop+' '+b.firstChild.getBoundingClientRect().y") == "30 -22"
     assert run(mut rt, "b.innerText") == "one two\nthree"
 }
+
+test "close() of a dialog returns before the close event" {
+    let p = input_page("<dialog id=x>x</dialog>")?
+    defer p.close()
+    assert p.evaluate("""
+        var L=[],box=document.querySelector('dialog');
+        box.onclose=()=>L.push('close '+box.returnValue);
+        box.showModal();box.close('ok');L.push('after');
+        Promise.resolve().then(()=>L.push('micro')).then(()=>new Promise(r=>setTimeout(r,20))).then(()=>L.join())
+        """)? == "\"after,micro,close ok\""
+    // Closing twice before the first event is told twice.
+    assert p.evaluate("L=[];box.show();box.close(1);box.show();box.close(2);new Promise(r=>setTimeout(r,20)).then(()=>L.join())")? == "\"close 2,close 2\""
+}
