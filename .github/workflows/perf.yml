@@ -1,0 +1,35 @@
+name: Perf
+on: { push: { branches: ['perf/run-css-1'] } }
+permissions: { contents: read }
+concurrency: { group: 'run-css-1', cancel-in-progress: true }
+jobs:
+  test:
+    name: ${{ matrix.ref }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { ref: 'perf/t-css-1-rotate-axis', base: 'ef2765964967ce34745582acf925c500c9da57cf', files: 'pkg/css/effects_tests.blood pkg/css/interpolate_tests.blood' }
+          - { ref: 'perf/t-css-1-safe-alignment', base: 'ef2765964967ce34745582acf925c500c9da57cf', files: 'pkg/css/alignment_tests.blood pkg/layout/flex_advance_tests.blood pkg/layout/flex_baseline_tests.blood pkg/layout/flex_image_tests.blood pkg/layout/flex_ratio_tests.blood pkg/layout/flex_tests.blood pkg/layout/generation_tests.blood pkg/layout/grid_limits_tests.blood pkg/layout/grid_tests.blood pkg/layout/restyled_tests.blood pkg/layout/reuse_tests.blood pkg/layout/table_height_tests.blood pkg/layout/table_tests.blood pkg/layout/table_zero_baseline_tests.blood pkg/layout/safe_alignment_tests.blood' }
+          - { ref: 'perf/t-css-1-computed-transform', base: 'ef2765964967ce34745582acf925c500c9da57cf', files: 'pkg/engine/web/css_tests.blood pkg/engine/web/css_typed_tests.blood pkg/engine/web/geom_boxes_tests.blood pkg/engine/web/geom_tests.blood pkg/engine/web/geom_zoom_tests.blood pkg/engine/web/motion_restyle_tests.blood pkg/css/effects_tests.blood pkg/css/transform_text_tests.blood' }
+          - { ref: 'perf/t-css-1-grid-percent-row-gap', base: 'ef2765964967ce34745582acf925c500c9da57cf', files: 'pkg/layout/grid_limits_tests.blood pkg/layout/grid_tests.blood pkg/layout/percent_tests.blood pkg/layout/reuse_tests.blood' }
+          - { ref: 'perf/t-css-1-pre-wrap-scroll-width', base: 'ef2765964967ce34745582acf925c500c9da57cf', files: 'pkg/layout/damage_tests.blood pkg/layout/flow_tests.blood pkg/layout/fuzz_tests.blood pkg/layout/generation_tests.blood pkg/layout/incremental_tests.blood pkg/layout/inline_advance_tests.blood pkg/layout/inline_edge_tests.blood pkg/layout/inline_tests.blood pkg/layout/reuse_tests.blood pkg/layout/scroll_direction_tests.blood pkg/layout/update_tests.blood' }
+          - { ref: 'perf/t-css-1-computed-filter-numbers', base: 'ef2765964967ce34745582acf925c500c9da57cf', files: 'pkg/css/cssom_tests.blood pkg/css/effects_tests.blood pkg/css/engine_tests.blood pkg/css/filter_tests.blood pkg/css/interpolate_tests.blood pkg/css/shadow_tests.blood pkg/css/text_fill_tests.blood pkg/css/filter_text_tests.blood pkg/engine/web/css_tests.blood' }
+          - { ref: 'perf/t-css-1-computed-gradient-currentcolor', base: 'ef2765964967ce34745582acf925c500c9da57cf', files: 'pkg/css/cssom_tests.blood pkg/css/effects_tests.blood pkg/css/engine_tests.blood pkg/css/filter_tests.blood pkg/css/interpolate_tests.blood pkg/css/shadow_tests.blood pkg/css/text_fill_tests.blood pkg/css/gradient_color_tests.blood' }
+          - { ref: 'perf/t-css-1-computed-individual-transforms', base: 'ef2765964967ce34745582acf925c500c9da57cf', files: 'pkg/css/cssom_tests.blood pkg/css/effects_tests.blood pkg/css/engine_tests.blood pkg/css/filter_tests.blood pkg/css/interpolate_tests.blood pkg/css/shadow_tests.blood pkg/css/text_fill_tests.blood pkg/css/single_transform_text_tests.blood pkg/engine/web/css_typed_tests.blood' }
+
+    env: { BLOOD_TEST_COHORT: 1, BLOOD_TEST_VM: 1 }
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ matrix.ref }}", fetch-depth: 0 }
+      - run: packaging/ci/provision-compiler-memory.sh > /dev/null; sudo apt-get update -qq; sudo apt-get install -y -qq clang lld fonts-liberation > /dev/null; ./install.sh toolchain > /dev/null
+      - name: GREEN
+        run: export PATH="$HOME/.blood/bin:$PATH"; blood test ${{ matrix.files }} --no-color 2>&1 | sed 's/^/GREEN /'; exit ${PIPESTATUS[0]}
+      - name: RED
+        if: always()
+        run: |
+          export PATH="$HOME/.blood/bin:$PATH"
+          git diff --name-only --diff-filter=MD ${{ matrix.base }} HEAD -- pkg | grep -v '_tests\.blood$' | xargs -r git checkout ${{ matrix.base }} --
+          blood test ${{ matrix.files }} --no-color 2>&1 | sed 's/^/RED /' || true
