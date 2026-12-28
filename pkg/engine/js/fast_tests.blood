@@ -745,3 +745,15 @@ test "constructors cap inline slots for conditional writes" {
     let o = rt.eval_script(source, "conditional-slots.js")?
     assert rt.shapes[rt.shape_of(o.ix())].inline_slots == 120
 }
+
+test "derived constructors reserve inline slots when the base class has no constructor" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let o = rt.eval_script("""
+        class A { x=0 }
+        class B extends A {}
+        class C extends B { constructor() { super(); this.a=this.b=this.c=this.d=this.e=this.f=1 } }
+        new C
+        """, "implicit-base.js")?
+    assert rt.shapes[rt.shape_of(o.ix())].inline_slots >= 6
+}
