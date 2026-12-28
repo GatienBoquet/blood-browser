@@ -20,6 +20,8 @@ test "safe alignment starts at the start where an item is larger than its contai
         ("display:flex;direction:rtl;justify-content:safe center","",-30.0,0.0), ("display:flex;flex-direction:column;align-items:safe center;justify-content:safe center","",0.0,0.0)
         ("display:grid;place-content:safe center","",0.0,0.0), ("display:grid;place-content:center","",-15.0,-15.0)
         ("${cells}place-items:safe center","",0.0,0.0), ("${cells}place-items:center","place-self:safe end",0.0,0.0), ("${cells}place-items:safe center","place-self:center",-15.0,-15.0)
+        ("direction:rtl;${cells}justify-items:safe center","",-30.0,0.0), ("direction:rtl;${cells}justify-items:center","justify-self:safe end",-30.0,0.0), ("direction:rtl;${cells}place-items:center","",-15.0,-15.0)
+        ("direction:rtl;${cells}align-items:safe center;justify-items:safe start","direction:ltr",-30.0,0.0), ("direction:rtl;display:grid;justify-content:safe center","",-30.0,0.0)
         // There is room for this one.
         ("display:flex;justify-content:safe center;align-items:safe end","width:20px;height:20px",15.0,30.0), ("${cells}place-items:safe center","width:20px;height:20px",15.0,15.0)
     ]

@@ -946,7 +946,9 @@ priv fn item_offset(c:Ctx,x:u32,horizontal:bool,a:css.Align,space:f32) -> f32 {
     let own = if horizontal { c.st(x).justify_self } else { c.st(x).align_self }
     let safe = if own is .Auto { c.st(c.t.boxes[x].parent).safe & (if horizontal { SAFE_JUSTIFY_ITEMS } else { SAFE_ALIGN_ITEMS }) }
         else { c.st(x).safe & (if horizontal { SAFE_JUSTIFY_SELF } else { SAFE_ALIGN_SELF }) }
-    distribute(fitting(a,safe != 0,space),space,1,false).0
+    // The start is on the right in a grid that runs from right to left.
+    if safe != 0 && space < 0.0 { return if axis_reverse(c,c.t.boxes[x].parent,horizontal) { space } else { 0.0 } }
+    distribute(a,space,1,false).0
 }
 
 priv fn row_needs(mut c:Ctx,mut g:Grid,b:u32,h:f32,mut out:Vec<Need>) {
