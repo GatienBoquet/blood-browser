@@ -40,3 +40,14 @@ test "a container that snaps stays with its area when a layout moves it" {
     assert row("", "", "s.scrollLeft=500;o.push(s.scrollLeft);k[0].style.width='300px'")? == "\"450,250\""
     assert row("scroll-snap-type:none", "", "s.scrollLeft=620;o.push(s.scrollLeft);s.style.scrollSnapType='x mandatory'")? == "\"620,450\""
 }
+
+test "a container added after many style changes still snaps" {
+    // The changes fill the pool of styles, so the new ones go into slots that others left.
+    let js = """
+        for(let i=0;i<700;i++){document.body.style.width=700+i+'px';document.body.offsetWidth}
+        const kid='<div style="flex:none;width:480px;height:80px;scroll-snap-align:center">x</div>';
+        document.body.insertAdjacentHTML('beforeend','<div style="width:580px;overflow:auto;display:flex;scroll-snap-type:x mandatory">'+kid+kid+kid+'</div>');
+        const c=document.body.lastElementChild;c.scrollLeft=400;o.push(c.scrollLeft)
+        """
+    assert row("", "", js)? == "\"430,0\""
+}
