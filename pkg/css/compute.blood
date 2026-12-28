@@ -581,9 +581,12 @@ priv fn compute(mut st: Styles, mut atoms: base.Atoms, move data: Resolved, engi
 /// doesn't suppress both dimensions of a replaced image.
 pub fn contained_image_size(s:Styles,id:u32) -> Option<base.Size> {
     if id >= s.resolved.len() { return .None }
-    let .Some(v) = inherited(s,id,prop.CONTAIN) else { return .None }
-    if key(v) == kw.INLINE_SIZE { return .None }
-    if v is .Seq(xs) { for x in xs { if key(x) == kw.INLINE_SIZE { return .None } } }
+    // Hidden contents mean full containment, whatever `contain` says.
+    if !s.pool[id].content_visibility_hidden {
+        let .Some(v) = inherited(s,id,prop.CONTAIN) else { return .None }
+        if key(v) == kw.INLINE_SIZE { return .None }
+        if v is .Seq(xs) { for x in xs { if key(x) == kw.INLINE_SIZE { return .None } } }
+    }
     let zoom = s.texts[s.pool[id].text].zoom
     .Some(base.Size {
         w:intrinsic_fallback(s,id,prop.CONTAIN_INTRINSIC_WIDTH)*zoom,
