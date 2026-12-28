@@ -20,6 +20,38 @@ test "IndexedDB creates stores on upgrade and returns sorted cursors and index v
     assert win_eval(mut rt, "seq==='21' && hit==='b' && committed && open.result.version===2")? == js.TRUE
 }
 
+test "each open is a connection of its own, and another version waits until all are closed" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.doc.url = "https://idb.test/"
+    install_bindings(mut rt,false)
+    let _ = win_eval(mut rt,"var a,b,c,log=[],q=indexedDB.open('db',1);q.onupgradeneeded=()=>q.result.createObjectStore('s');q.onsuccess=()=>{a=q.result;const r=indexedDB.open('db');r.onsuccess=()=>b=r.result}")?
+    rt.run_jobs()?
+    assert win_eval(mut rt,"a!==b && a.name===b.name && b.version===1 && b.objectStoreNames.contains('s')")? == js.TRUE
+    // One closes, the other goes on.
+    let _ = win_eval(mut rt,"a.close();b.transaction('s').oncomplete=e=>log.push(e.target.db===b);try{a.transaction('s')}catch(e){log.push(e.name)}")?
+    rt.run_jobs()?
+    assert win_eval(mut rt,"log.join()==='InvalidStateError,true'")? == js.TRUE
+    let _ = win_eval(mut rt,"""
+        log=[];
+        b.onversionchange=e=>log.push('change '+e.oldVersion+' '+e.newVersion);
+        const up=indexedDB.open('db',2);
+        up.onblocked=e=>log.push('blocked '+e.newVersion);
+        up.onupgradeneeded=()=>log.push('upgrade');
+        up.onsuccess=()=>{c=up.result;log.push('open '+c.version)};
+        indexedDB.open('db').onsuccess=e=>{log.push('next '+e.target.result.version);e.target.result.close()}
+        """)?
+    rt.run_jobs()?
+    assert win_eval(mut rt,"log.join()==='change 1 2,blocked 2'")? == js.TRUE
+    let _ = win_eval(mut rt,"b.close()")?
+    rt.run_jobs()?
+    assert win_eval(mut rt,"log.join()==='change 1 2,blocked 2,upgrade,open 2,next 2'")? == js.TRUE
+    // A connection that closes when asked to doesn't block.
+    let _ = win_eval(mut rt,"log=[];c.onversionchange=()=>c.close();const gone=indexedDB.deleteDatabase('db');gone.onblocked=()=>log.push('blocked');gone.onsuccess=e=>log.push('deleted '+e.oldVersion+' '+e.newVersion)")?
+    rt.run_jobs()?
+    assert win_eval(mut rt,"log.join()==='deleted 2 null'")? == js.TRUE
+}
+
 test "IndexedDB transaction abort restores prior values and key generator" {
     let rt = js.Runtime.new()?
     defer rt.close()
