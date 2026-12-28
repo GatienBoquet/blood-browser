@@ -22,3 +22,23 @@ test "single select navigation skips hidden and disabled entries without wrappin
     p.press("ArrowDown")?
     assert p.evaluate("sel.selectedIndex")? == "0"
 }
+
+test "typing in a select goes to the option that starts with it" {
+    let p = input_page("<select><option>Apple</option><option>Banana</option><option disabled>Berry</option><option> blue  Cheese</option></select><select><option>Apple</option><option>Date</option><option label=Cherry>x</option><option>cherimoya</option></select>")?
+    defer p.close()
+    let _ = p.evaluate("var seen='';for(const s of document.querySelectorAll('select')){s.oninput=()=>seen+='i';s.onchange=()=>seen+=s.selectedIndex}")?
+    p.press("Tab")?
+    // The same letter again goes on to the next one, and around.
+    for k in ["b", "b", "b"] { p.press(k)? }
+    assert p.evaluate("seen")? == "\"i1i3i1\""
+    // Letters that follow each other soon make a word.
+    p.press("Tab")?
+    for k in ["c", "h", "e", "r", "i"] { p.press(k)? }
+    assert p.evaluate("seen")? == "\"i1i3i1i2i3\""
+    // No option starts with this, and a page can keep the key for itself.
+    p.press("z")?
+    let _ = p.evaluate("document.onkeypress=e=>e.preventDefault()")?
+    p.press("Shift+Tab")?
+    p.press("a")?
+    assert p.evaluate("seen+document.querySelector('select').selectedIndex")? == "\"i1i3i1i2i31\""
+}

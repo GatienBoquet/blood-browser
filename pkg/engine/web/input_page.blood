@@ -49,6 +49,10 @@ priv struct InputState {
     caught: bool = false
     point: base.Point = base.Point { x: 0.0, y: 0.0 }
     edited: base.NodeId = base.NO_NODE
+    /// What was typed at a select to find an option by, and when the last of it was.
+    sought: str = ""
+    sought_in: base.NodeId = base.NO_NODE
+    sought_at: u64 = 0
 }
 
 pub struct Upload {

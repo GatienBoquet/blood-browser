@@ -79,7 +79,9 @@ priv fn input_upload(mut rt: js.Runtime, n: base.NodeId, move uploads: Vec<Uploa
 /// Default action of an uncancelled navigation key in a single select.
 /// Move by option identity, not value (several options may share one).
 priv fn select_key(mut rt: js.Runtime, node: base.NodeId, k: KeyStroke) {
-    if k.alt || k.ctrl || k.meta || k.shift || has_html(rt.host.doc,node,"multiple") || control_disabled(rt.host.doc,node) { return }
+    if k.alt || k.ctrl || k.meta || has_html(rt.host.doc,node,"multiple") || control_disabled(rt.host.doc,node) { return }
+    if k.character > 32 { select_letter(mut rt,node,k); return }
+    if k.shift { return }
     let forward = match k.key {
         "ArrowDown" | "ArrowRight" | "Home" => true
         "ArrowUp" | "ArrowLeft" | "End" => false
@@ -95,9 +97,7 @@ priv fn select_key(mut rt: js.Runtime, node: base.NodeId, k: KeyStroke) {
     rt.host.ensure_style()
     while at >= 0 && at < count {
         let opt = items[at.to_u64()]
-        let slot = rt.host.view.styles.of_node.get(opt.ix.to_u64()) ?? css.NO_STYLE
-        let hidden = slot < rt.host.view.styles.pool.len() && rt.host.view.styles.pool[slot].display is .None
-        if !hidden && !has_html(rt.host.doc,opt,"hidden") && !option_disabled(rt.host.doc,opt) {
+        if option_offered(rt.host,opt) {
             if at != current {
                 select_only(mut rt.host.doc,node,opt)
                 input_changed(mut rt,node)
@@ -105,5 +105,43 @@ priv fn select_key(mut rt: js.Runtime, node: base.NodeId, k: KeyStroke) {
             return
         }
         at += step
+    }
+}
+
+/// Whether the keys can choose an option. Styles are up to date.
+priv fn option_offered(h: Host, opt: base.NodeId) -> bool {
+    let slot = h.view.styles.of_node.get(opt.ix.to_u64()) ?? css.NO_STYLE
+    let hidden = slot < h.view.styles.pool.len() && h.view.styles.pool[slot].display is .None
+    !hidden && !has_html(h.doc,opt,"hidden") && !option_disabled(h.doc,opt)
+}
+
+/// How long the letters typed at a select belong together.
+priv const SEEK_PAUSE: u64 = 1_000_000_000
+
+/// A letter typed at a single select: go to the option whose label starts with what was typed. One letter,
+/// also over and over, goes from option to option.
+priv fn select_letter(mut rt: js.Runtime, node: base.NodeId, k: KeyStroke) {
+    let t = now()
+    let typed = std.mem.take(mut rt.host.events.input.sought)
+    if rt.host.events.input.sought_in != node || t - rt.host.events.input.sought_at > SEEK_PAUSE || typed.len() > 256 { typed.clear() }
+    let one = lower(k.key)
+    let again = typed.is_empty() || typed.replace(one,"").is_empty()
+    typed.push(one)
+    let want = if again { one } else { typed.clone() }
+    rt.host.events.input.sought = move typed
+    rt.host.events.input.sought_in = node
+    rt.host.events.input.sought_at = t
+    let items = select_items(rt.host.doc,node)
+    let current = HTMLSelectElement_selected_index(rt.host.doc,node).to_i64()
+    let from = std.num.max(if again { current+1 } else { current },0).to_u64()
+    rt.host.ensure_style()
+    for i in 0..items.len() {
+        let opt = items[(from+i) % items.len()]
+        if !lower(HTMLOptionElement_label(rt.host.doc,opt)).starts_with(want) || !option_offered(rt.host,opt) { continue }
+        if !HTMLOptionElement_selected(rt.host.doc,opt) {
+            select_only(mut rt.host.doc,node,opt)
+            input_changed(mut rt,node)
+        }
+        return
     }
 }
