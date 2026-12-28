@@ -1,0 +1,35 @@
+namespace layout
+
+/// The letters of the first line as they stand from left to right, one box for each.
+priv fn shown(override: css.UnicodeBidi, dir: css.Direction, wrapped: bool) -> str {
+    let p = page()
+    p.s.texts[0].direction = dir
+    let look = style(.Block)
+    look.unicode_bidi = override
+    let block = element(mut p,0,"div",look)
+    let _ = words(mut p,block,"abc")
+    // A block beside the text puts it in an anonymous one.
+    if wrapped { let _ = element(mut p,block,"div",style(.Block)) }
+    let t = solve(p)
+    let at = t.of_node[block]
+    if wrapped { at = t.boxes[at].first }
+    let l = t.lines[t.boxes[at].lines_from]
+    if t.runs[t.frags[l.from].run].rtl { "cba" } else { "abc" }
+}
+
+test "bidi-override on a block turns its own text round" {
+    for wrapped in [false,true] {
+        assert shown(.BidiOverride,.Rtl,wrapped) == "cba"
+        assert shown(.IsolateOverride,.Rtl,wrapped) == "cba"
+        assert shown(.Isolate,.Rtl,wrapped) == "abc"
+        assert shown(.BidiOverride,.Ltr,wrapped) == "abc"
+    }
+}
+
+test "an override starts again in each paragraph and leaves an inner isolate alone" {
+    let text = "ab\ncd \u{2066}ef\u{2069}"
+    let levels = forced_levels(text,true)
+    assert levels.len() == text.len()
+    assert levels[0] % 2 == 1 && levels[3] % 2 == 1
+    assert levels[text.len()-5] % 2 == 0
+}

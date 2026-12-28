@@ -187,7 +187,8 @@ priv fn reuse_ifc(mut c:Ctx,p:Prep,s:css.Styles,mut db:fonts.FontDb,b:u32,i:u32,
     let rtl = c.ts[c.ls[c.w[b].ls].text].rtl
     if (span.1 - span.0).to_u64() != p.raw.len() || q.rtl != rtl || q.plain != (c.st(b).bidi is .Plaintext) ||
         !c.previous[0].source.view_of()[q.text_from..q.text_to].eq(p.text) { return false }
-    if q.bidi != (rtl || isolates || fonts.needs_bidi(p.text)) { return false }
+    let forced = overrides(c,b)
+    if q.forced != forced || q.bidi != (rtl || isolates || forced || fonts.needs_bidi(p.text)) { return false }
     for j in 0..p.raw.len() {
         let a = c.previous[0].sources.raw[span.0.to_u64() + j]
         let z = p.raw[j]
