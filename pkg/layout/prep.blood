@@ -60,6 +60,8 @@ pub struct Ifc {
     pub rtl: bool = false
     /// Some level isn't the plain left-to-right one.
     pub bidi: bool = false
+    /// The block's `unicode-bidi` overrides the direction of its text.
+    pub forced: bool = false
     /// Every paragraph finds its own direction: `unicode-bidi: plaintext`.
     pub plain: bool = false
     /// Has items other than text, breaks and inline boxes.
@@ -759,6 +761,33 @@ priv fn close_seam(mut c: Ctx, mut p: Prep, s: css.Styles, mut db: fonts.FontDb,
     if seam.last == 32 && c.segs[seam.seg].sp > 0.0 { c.segs[seam.seg].sp = sane(c.segs[seam.seg].sp + by) }
 }
 
+/// Whether a block gives all its text one direction. An anonymous block stands for the one around it.
+priv fn overrides(c: Ctx, b: u32) -> bool {
+    let at = b
+    if c.t.boxes[b].node.is_none() && c.t.boxes[b].pseudo is .None && c.t.boxes[b].kind is .Block {
+        let up = c.t.boxes[b].parent
+        if up != NONE && up != 0 && c.t.boxes[up].kind is .Block { at = up }
+    }
+    c.st(at).bidi is .BidiOverride | .IsolateOverride
+}
+
+/// The levels of a block's own text under its override, which starts again in every paragraph.
+priv fn forced_levels(text: str, rtl: bool) -> Vec<u8> {
+    let code = bidi_open(.BidiOverride,rtl)
+    let out: Vec<u8> = Vec.with_capacity(text.len())
+    let from: u64 = 0
+    let b: [u8] = text
+    while from < b.len() {
+        let to = from
+        while to < b.len() && b[to] != '\n' { to += 1 }
+        if to < b.len() { to += 1 }
+        let levels = fonts.bidi_levels("$code${text[from..to]}",.Some(rtl))
+        for i in code.len()..levels.len() { out.push(levels[i]) }
+        from = to
+    }
+    out
+}
+
 /// Turn the collected raw items into the context's items.
 priv fn finish(mut c: Ctx, mut p: Prep, s: css.Styles, mut db: fonts.FontDb, b: u32, isolates: bool, prior: u32) {
     if reuse_ifc(mut c,p,s,mut db,b,prior,isolates) { return }
@@ -768,7 +797,8 @@ priv fn finish(mut c: Ctx, mut p: Prep, s: css.Styles, mut db: fonts.FontDb, b: 
     let btx = c.ls[c.w[b].ls].text
     let rtl = c.ts[btx].rtl
     let bytes: [u8] = p.text
-    let needs_bidi = rtl || isolates || fonts.needs_bidi(p.text)
+    let forced = overrides(c,b)
+    let needs_bidi = rtl || isolates || forced || fonts.needs_bidi(p.text)
     // Font breaks are BEFORE a byte, the segment iterator tests AFTER.
     p.breaks = fonts.line_breaks(p.text)
     for byte in bytes { if byte == 0xE0 { thai_breaks(p.text,mut p.breaks); break } }
@@ -777,7 +807,7 @@ priv fn finish(mut c: Ctx, mut p: Prep, s: css.Styles, mut db: fonts.FontDb, b: 
     if !bytes.is_empty() { p.breaks[bytes.len() - 1] = if bytes[bytes.len() - 1] == ' ' { 1 } else { 0 } }
     if isolates { breaks_before_marks(bytes,mut p.breaks) }
     for x in p.raw { if x.k is .Atom { breaks_beside_spaces(bytes,mut p.breaks,x.from.to_u64(),x.to.to_u64()) } }
-    let levels: Vec<u8> = if needs_bidi { fonts.bidi_levels(p.text,if c.st(b).bidi is .Plaintext { .None } else { .Some(rtl) }) } else { [] }
+    let levels: Vec<u8> = if forced { forced_levels(p.text,rtl) } else if needs_bidi { fonts.bidi_levels(p.text,if c.st(b).bidi is .Plaintext { .None } else { .Some(rtl) }) } else { [] }
     let first = c.items.len().to_u32()
     let has_boxes = false
     let last_box = NONE
@@ -895,7 +925,7 @@ priv fn finish(mut c: Ctx, mut p: Prep, s: css.Styles, mut db: fonts.FontDb, b: 
     c.w[b].ifc = c.ifcs.len().to_u32()
     c.ifcs.push(Ifc {
         b, from: first, to: c.items.len().to_u32(), text_from: base_at, text_to: c.t.text.len().to_u32(), rtl
-        bidi: needs_bidi, plain: c.st(b).bidi is .Plaintext, has_boxes
+        bidi: needs_bidi, forced, plain: c.st(b).bidi is .Plaintext, has_boxes
     })
     keep_raw(mut c,p.raw.view_of())
 }
