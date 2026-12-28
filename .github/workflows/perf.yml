@@ -1,0 +1,34 @@
+name: Perf
+on: { push: { branches: ['perf/run-cdp-6'] } }
+permissions: { contents: read }
+concurrency: { group: 'run-cdp-6', cancel-in-progress: true }
+jobs:
+  test:
+    name: ${{ matrix.ref }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { ref: 'perf/t-cdp-6-keyboard-scroll', base: '658e97f65d88883c766573f0af973c47211acc61', files: 'pkg/engine/web/control_key_tests.blood pkg/engine/web/input_keyboard_tests.blood --timeout 60' }
+          - { ref: 'perf/t-cdp-6-textarea-page-keys', base: '658e97f65d88883c766573f0af973c47211acc61', files: 'pkg/engine/web/control_key_tests.blood pkg/engine/web/input_keyboard_tests.blood --timeout 60' }
+          - { ref: 'perf/t-cdp-6-pdf-paper-size', base: '658e97f65d88883c766573f0af973c47211acc61', files: 'pkg/app/cdp_tests.blood pkg/print/print_tests.blood --timeout 60' }
+          - { ref: 'perf/t-cdp-6-cdp-cookie-fields', base: '658e97f65d88883c766573f0af973c47211acc61', files: 'pkg/app/cdp_tests.blood pkg/netio/jar_tests.blood --timeout 60' }
+          - { ref: 'perf/t-cdp-6-unknown-key-names', base: '658e97f65d88883c766573f0af973c47211acc61', files: 'pkg/engine/web/input_keyboard_tests.blood pkg/engine/web/input_focus_tests.blood --timeout 60' }
+          - { ref: 'perf/t-cdp-6-webdriver-date-keys', base: '658e97f65d88883c766573f0af973c47211acc61', files: 'pkg/app/webdriver_tests.blood --timeout 60' }
+          - { ref: 'perf/t-cdp-6-webdriver-displayed', base: '658e97f65d88883c766573f0af973c47211acc61', files: 'pkg/app/webdriver_tests.blood pkg/engine/web/observe_frame_tests.blood --timeout 60' }
+
+    env: { BLOOD_TEST_COHORT: 1, BLOOD_TEST_VM: 1 }
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ matrix.ref }}", fetch-depth: 0 }
+      - run: packaging/ci/provision-compiler-memory.sh > /dev/null; sudo apt-get update -qq; sudo apt-get install -y -qq clang lld fonts-liberation > /dev/null; ./install.sh toolchain > /dev/null
+      - name: GREEN
+        run: export PATH="$HOME/.blood/bin:$PATH"; blood test ${{ matrix.files }} --no-color 2>&1 | sed 's/^/GREEN /'; exit ${PIPESTATUS[0]}
+      - name: RED
+        if: always()
+        run: |
+          export PATH="$HOME/.blood/bin:$PATH"
+          git diff --name-only --diff-filter=MD ${{ matrix.base }} HEAD -- pkg | grep -v '_tests\.blood$' | xargs -r git checkout ${{ matrix.base }} --
+          blood test ${{ matrix.files }} --no-color 2>&1 | sed 's/^/RED /' || true
