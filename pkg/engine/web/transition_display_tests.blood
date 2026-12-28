@@ -1,0 +1,49 @@
+namespace web
+
+test "an element that fades out with display allow-discrete stays until the end" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, """
+        <!doctype html><style>
+        #x { height:20px; opacity:1; transition:opacity 1s linear, display 1s allow-discrete }
+        #x.off { display:none; opacity:0 }
+        #y { height:20px; opacity:1; transition:opacity 1s linear, display 1s }
+        #y.off { display:none; opacity:0 }
+        </style><div id=x><p id=k>text</p></div><div id=y></div>
+        """)
+    let _ = run(mut rt, """
+        globalThis.log = []
+        for (const n of ['transitionend','transitioncancel']) x.addEventListener(n, e => log.push(n + ' ' + e.propertyName))
+        globalThis.now = e => [getComputedStyle(e).display, getComputedStyle(e).opacity, e.offsetHeight].join()
+        """)
+    assert run(mut rt, "now(x)") == "block,1,20"
+    assert run(mut rt, "x.className = y.className = 'off'; [x.getAnimations().length, y.getAnimations().length].join()") == "2,0"
+    run_frame(mut rt,[],1000.0)
+    run_frame(mut rt,[],1250.0)
+    assert run(mut rt, "now(x)") == "block,0.75,20"
+    run_frame(mut rt,[],1750.0)
+    assert run(mut rt, "now(x)") == "block,0.25,20"
+    assert run(mut rt, "now(y)") == "none,0,0"
+    run_frame(mut rt,[],2100.0)
+    assert run(mut rt, "now(x)") == "none,0,0"
+    run_frame(mut rt,[],2200.0)
+    assert run(mut rt, "log.sort().join()") == "transitionend display,transitionend opacity"
+}
+
+test "an element that comes back while it fades out turns round from where it is" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    lab(mut rt, """
+        <!doctype html><style>
+        #x { height:20px; opacity:1; transition:opacity 1s linear, display 1s allow-discrete }
+        #x.off { display:none; opacity:0 }
+        </style><div id=x></div>
+        """)
+    assert run(mut rt, "x.offsetHeight; x.className = 'off'; x.getAnimations().length") == "2"
+    run_frame(mut rt,[],1000.0)
+    run_frame(mut rt,[],1500.0)
+    assert run(mut rt, "x.className = ''; [getComputedStyle(x).display, getComputedStyle(x).opacity, x.offsetHeight].join()") == "block,0.5,20"
+    run_frame(mut rt,[],1600.0)
+    run_frame(mut rt,[],2300.0)
+    assert run(mut rt, "[getComputedStyle(x).display, getComputedStyle(x).opacity, x.getAnimations().length].join()") == "block,1,0"
+}

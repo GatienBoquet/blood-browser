@@ -242,7 +242,16 @@ priv fn at_progress(p: u16, s: AnimSample, list: [Stop], under: Val) -> Val {
     let span = list[j].offset - list[i].offset
     let t = if span == 0.0 { 0.0 } else { (s.progress - list[i].offset) / span }
     if list[i].frame < s.frames.len() { t = s.frames[list[i].frame].ease.at(t, s.before) }
-    interpolate(p, a, b, t) ?? (if t < 0.5 { a.clone() } else { b.clone() })
+    interpolate(p, a, b, t) ?? switched(p, a, b, t)
+}
+/// Between two values that only switch: halfway, but an element that goes away or comes shows all the way.
+pub fn switched(p: u16, a: Val, b: Val, t: f64) -> Val {
+    let gone = match p { prop.DISPLAY => kw.NONE, prop.CONTENT_VISIBILITY => kw.HIDDEN, _ => 0u16 }
+    if gone != 0 && t > 0.0 && t < 1.0 {
+        if key(a) == gone { return b.clone() }
+        if key(b) == gone { return a.clone() }
+    }
+    if t < 0.5 { a.clone() } else { b.clone() }
 }
 priv fn composed(p: u16, x: Stop, under: Val) -> Val {
     if x.neutral || x.composite == 0 { return x.v.clone() }
