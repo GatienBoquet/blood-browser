@@ -18,7 +18,7 @@ pub fn install_bindings(mut rt: js.Runtime, worker: bool) {
     let mask = if worker { IN_WORKER } else { IN_WINDOW }
     let g = rt.global()
     let m = rt.host.bindings.modules[0]
-    let insecure = rt.host.doc.url.starts_with("http:") && !WindowOrWorkerGlobalScope_is_secure_context(rt.host.doc)
+    let insecure = rt.host.doc.url.starts_with("http:") && !secure_address(rt.host.doc)
     for i in 1..IFACES.len() {
         let flags = IFACES[i].flags
         if flags & mask == 0 || flags & VISIBLE == 0 || insecure && flags & SECURE != 0 { continue }
@@ -213,7 +213,7 @@ pub fn members(mut rt: js.Runtime, cls: u16, p: js.Value, c: js.Value, own: bool
         if !rt.host.platform.model_context && d.name == "modelContext" { continue }
         if d.flags & 128 != 0 {
             if insecure.is_none() {
-                insecure = .Some(rt.host.doc.url.starts_with("http:") && !web.WindowOrWorkerGlobalScope_is_secure_context(rt.host.doc))
+                insecure = .Some(rt.host.doc.url.starts_with("http:") && !web.secure_address(rt.host.doc))
             }
             if insecure == .Some(true) { continue }
         }

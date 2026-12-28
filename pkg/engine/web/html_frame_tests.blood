@@ -242,3 +242,14 @@ test "HTML: an answer for a frame that is long gone doesn't find its lists empty
     assert !p.host.loads.contains(900001) && !p.host.loads.contains(900002)
     assert p.evaluate("loads")? == "120"
 }
+
+test "HTML: documents without an address of their own are as secure as their origin" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    for (address, secure) in [("https://a.test/", "true"), ("http://localhost:8080/", "true"), ("http://a.test/", "false")] {
+        let _ = p.set_content("<iframe id=f srcdoc='<p>hi'></iframe><iframe id=g></iframe>", address)
+        let _ = p.evaluate("var got = undefined, w = new Worker(URL.createObjectURL(new Blob(['postMessage(isSecureContext)'], {type: 'text/javascript'}))); w.onmessage = e => got = e.data")?
+        p.wait_for_function("got !== undefined", 500)?
+        assert p.evaluate("[isSecureContext, f.contentWindow.isSecureContext, g.contentWindow.isSecureContext, got].every(x => x === $secure)")? == "true"
+    }
+}
