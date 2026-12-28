@@ -177,6 +177,10 @@ priv fn on_head(mut h: Host, id: u64, move head: net.Head) {
             }
         }
     }
+    // The header asks for the same as `<meta http-equiv=refresh>`, and comes before one.
+    if !attached && parse_refresh(header(head, "refresh")) is .Some(r) {
+        if h.resolve(r.url) is .Some(u) { h.view.refresh = .Some((r.seconds, u.clone())); h.view.arrival = .Replace }
+    }
     h.view.head = .Some(move head)
     if attached {
         fail_document(mut h, .Unsupported, "a download, not a page")

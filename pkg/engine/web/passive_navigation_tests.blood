@@ -15,3 +15,26 @@ test "passive tooling does not suppress meta refresh; a connected client owns it
         assert p.host.doc.url == (if active { "https://example.test/" } else { "about:blank" })
     }
 }
+
+test "a Refresh header sends the page on like the meta element, which it comes before" {
+    // Each: the header, the markup, and the address and delay that count.
+    for v in [("0; url=/next", "<p>old", "0|https://events.test/next"), ("5", "<p>old", "5|https://events.test/start"), ("soon", "<p>old", "none"),
+              ("3; url=/header", "<meta http-equiv=refresh content='1; url=/meta'>", "3|https://events.test/header")] {
+        let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+        defer p.close()
+        // A connected client takes the refresh itself, so it stays where the test can see it.
+        p.host.tools.on = true
+        let out = std.sync.Channel.unbounded<Vec<u8>>()
+        p.host.tools.connect(out.sink(), .None)
+        out.release()
+        p.host.navigate("https://events.test/start", "")
+        let id = net.ReqId { raw: p.host.io.next_id }
+        p.host.on_event(.Head { id, head: net.Head { url: "https://events.test/start", status: 200, status_text: "OK", protocol: "h2", redirected: false,
+            headers: [net.Header { name: "content-type", value: "text/html" }, net.Header { name: "refresh", value: base.own(v.0) }] } })
+        p.host.on_event(.Data { id, bytes: std.bytes.of_str(v.1) })
+        p.host.on_event(.Done { id, bytes: [] })
+        p.wait(.Load, 2000)?
+        let went = if p.host.view.refresh is .Some(r) { "${r.0.to_u32()}|${r.1}" } else { "none" }
+        assert went == v.2
+    }
+}
