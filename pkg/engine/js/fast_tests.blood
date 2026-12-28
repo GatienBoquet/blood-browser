@@ -701,3 +701,31 @@ test "constructors size instances for the names they set, whatever happens to th
     source.push("} let o=new Big; o=new Big; Object.keys(o).length+':'+o.p0+':'+o.p119+':'+o.p120+':'+o.p199")
     verify_script(source, "200:0:119:120:199")?
 }
+
+test "derived constructors reserve inline slots for distinct writes after super" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let o = rt.eval_script("""
+        class A { constructor() { this.a=this.b=this.c=this.d=this.e=this.f=this.g=this.h=0 } }
+        class B extends A {
+            constructor(flag) {
+                super();
+                this.i=1; this.i++;
+                if (flag) this.j=2;
+                let other={}; other.k=this.l;
+            }
+        }
+        new B(false)
+        """, "derived-slots.js")?
+    assert rt.shapes[rt.shape_of(o.ix())].inline_slots == 10
+}
+
+test "constructors cap inline slots for conditional writes" {
+    let rt = Runtime.new()?
+    defer rt.close()
+    let source = "class Base { constructor() {} } class Big extends Base { constructor(flag) { super(); if (flag) {"
+    for i in 0..130 { source.push("this.p$i=$i;") }
+    source.push("} } } new Big(false)")
+    let o = rt.eval_script(source, "conditional-slots.js")?
+    assert rt.shapes[rt.shape_of(o.ix())].inline_slots == 120
+}
