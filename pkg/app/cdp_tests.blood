@@ -72,6 +72,19 @@ test "cookies keep their meaning through DevTools JSON" {
     assert (try cookie_of(std.json.Value.parse("{\"name\":\"a\",\"value\":\"1\"}")?)).is_err()
 }
 
+test "a cookie that can't be one is refused, and one for a whole suffix is the host's" {
+    for bad in [r#""name":"a;b","value":"1""#, r#""name":"a=b","value":"1""#, r#""name":"a","value":"1;2""#, r#""name":"a","value":"1\n2""#, r#""name":"","value":"""#,
+                r#""name":"a","value":"1","path":"x""#, r#""name":"__Host-a","value":"1""#, r#""name":"__Secure-a","value":"1""#] {
+        assert (try cookie_of(std.json.Value.parse("{\"domain\":\"shop.test\",$bad}")?)).is_err()
+    }
+    let good = cookie_of(std.json.Value.parse(r#"{"domain":".shop.test","name":"a","value":"b=c d"}"#)?)?
+    assert good.value == "b=c d" && !good.host_only
+    for host in ["localhost", "com", "127.0.0.1"] {
+        let c = cookie_of(std.json.Value.parse("{\"domain\":\".$host\",\"name\":\"a\",\"value\":\"1\"}")?)?
+        assert c.host_only && c.domain == host
+    }
+}
+
 test "stack lines become call frames" {
     assert call_frame("    at f (http://a/x.js:3:7)") == "{\"functionName\":\"f\",\"scriptId\":\"0\",\"url\":\"http://a/x.js\",\"lineNumber\":2,\"columnNumber\":6}"
     assert call_frame("    at http://a:80/x.js:12:1") == "{\"functionName\":\"\",\"scriptId\":\"0\",\"url\":\"http://a:80/x.js\",\"lineNumber\":11,\"columnNumber\":0}"

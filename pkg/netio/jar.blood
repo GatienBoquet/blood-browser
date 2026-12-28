@@ -52,6 +52,13 @@ priv fn valid_cookie(c: Cookie) -> bool {
     true
 }
 
+/// Make a cookie that a client gives ready for the jar, which would drop it without a word. False when it can't be one.
+/// `.localhost` and `.com` can't be shared by the hosts below them, so they name just the host, as in Chrome.
+pub fn settle_cookie(mut c: Cookie) -> bool {
+    if !c.host_only && (suffix(c.domain) == 0 || host_ip(c.domain) is .Some(_)) { c.host_only = true }
+    valid_cookie(c)
+}
+
 pub fn Jar.put(mut jar: Jar, move c: Cookie, now: i64) {
     if !valid_cookie(c) { return }
     jar.list.retain({ x => !stale(x, now) })

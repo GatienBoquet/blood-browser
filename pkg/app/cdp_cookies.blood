@@ -44,6 +44,8 @@ priv fn cookie_of(v: std.json.Value) -> net.Cookie fails { CdpError } {
     if c.partition != "" && !c.secure { fail cdp_params("Partitioned cookies require Secure") }
     let expires = j_num(v, "expires", -1.0)
     if expires >= 0.0 { c.expires = .Some(expires.to_i64()) }
+    // SameSite=None without Secure is refused later, without a word.
+    if (c.same_site != "None" || c.secure) && !net.settle_cookie(mut c) { fail cdp_params("Invalid cookie fields") }
     c
 }
 
