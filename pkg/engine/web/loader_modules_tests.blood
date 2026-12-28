@@ -50,3 +50,15 @@ test "a module that didn't come is the element's affair, one with wrong code or 
         assert said.contains(want[i - 1])
     }
 }
+
+test "a page imports a JSON module on demand" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<p>hi", "https://a.test/p")
+    let _ = p.evaluate("var out; import('/data.json', {with: {type: 'json'}}).then(m => out = m.default.x, e => out = String(e)); 0")?
+    let ix = (p.host.view.scripts.items.len() - 1).to_u32()
+    assert p.host.view.scripts.items[ix].json
+    script_response(mut p.host, ix, 200, "application/json", "{\"x\":3}", .None)
+    p.wait_for_function("out !== undefined", 500)?
+    assert p.evaluate("out")? == "3"
+}
