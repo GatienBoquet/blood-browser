@@ -37,3 +37,49 @@ test "side labels follow the content height, corners align inward and page scale
     assert margin_text(setup.1,st[11].content,2,4) == "2"
     assert margin_text(setup.1,st[15].content,2,4) == "R"
 }
+
+test "first, left and right pages have margins of their own" {
+    let sheet = css.parse_sheet("""
+        @page :first { margin-top:100px }
+        @page :left { margin:20px 10px 20px 50px }
+        @page :right { margin-left:30px!important; margin-top:60px }
+        @page { size:400px 440px; margin:20px 30px }
+        @page :left { @top-left { content:"even" } }
+        ""","")
+    let p = paper("letter","0",false,1.0,[move sheet]) ?? Paper {}
+    assert p.margin == base.Edges { t:20.0,r:30.0,b:20.0,l:30.0 }
+    assert sheet_of(p,1).margin == base.Edges { t:100.0,r:30.0,b:20.0,l:30.0 }
+    assert sheet_of(p,2).margin == base.Edges { t:20.0,r:10.0,b:20.0,l:50.0 }
+    assert sheet_of(p,3).margin == base.Edges { t:60.0,r:30.0,b:20.0,l:30.0 }
+    // One layout serves every page, so sides that change its width are left out.
+    let wide = css.parse_sheet("@page{size:400px 440px;margin:20px} @page :first{margin:0}","")
+    let q = paper("letter","0",false,1.0,[move wide]) ?? Paper {}
+    assert sheet_of(q,1).margin == base.Edges { t:0.0,r:20.0,b:0.0,l:20.0 }
+    // Each page takes as much of the document as it has room for.
+    let t = layout.Tree {
+        boxes:[layout.LBox { kind:.Viewport,style:0,w:340.0,h:400.0 },layout.LBox { kind:.Block,style:0,parent:0,w:340.0,h:1000.0 }]
+        lines:[],frags:[],runs:[],text:std.bytes.Bytes.new(),of_node:[layout.NONE,layout.NONE]
+        viewport:p.viewport(),page:base.Size { w:340.0,h:1000.0 },version:0
+    }
+    let st = css.Styles { of_node:[layout.NONE,layout.NONE],pool:[],texts:[],pseudos:Map.new(),exprs:[],strings:[],version:0 }
+    let pages = paginate(t,st,p,[])
+    assert pages.len() == 3
+    assert pages[0].end == 320.0 && pages[1].end == 720.0 && pages[2].end == 1080.0
+}
+
+test "a larger margin on the first page moves the rest of the document down" {
+    for (rule,count) in [("",3u32),("@page:first{margin-top:100px}",4),("@page:first{margin-top:0}",3)] {
+        let sheet = css.parse_sheet("@page{size:400px 440px;margin:20px 30px} $rule","")
+        let p = paper("letter","0",false,1.0,[move sheet]) ?? Paper {}
+        let d = dom.Document.new()
+        let root = d.create_element("html")
+        d.append(d.root,root)
+        d.set_attr(root,base.atom.STYLE,"display:block;height:1150px;background:lime")
+        let e = css.Engine.new(css.Media {})
+        let st = e.style_all(mut d)
+        let db = fonts.FontDb.new()
+        let t = layout.run(d,st,mut db,Map.new(),layout.Options { viewport:p.viewport() })
+        let text = std.text.from_utf8_lossy(pdf(mut t,d,mut st,mut db,paint.Images.new(),Options { paper:p,title:"" })?)
+        assert text.contains("/Type /Pages /Count $count ")
+    }
+}

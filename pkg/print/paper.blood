@@ -8,9 +8,22 @@ pub struct Paper {
     pub h: f32 = 1056.0
     pub margin: base.Edges = base.Edges { t:38.4,r:38.4,b:38.4,l:38.4 }
     pub scale: f32 = 1.0
+    /// The margins of page 1, of even pages and of the other odd ones, when `:first`, `:left` or `:right` rules set any.
+    priv own: Option<[base.Edges; 3]> = .None
 }
 pub fn Paper.viewport(p: Paper) -> base.Size {
     base.Size { w:(p.w-p.margin.l-p.margin.r)/p.scale, h:(p.h-p.margin.t-p.margin.b)/p.scale }
+}
+/// The paper of one page, counted from 1. The document is laid out once, for a single width, so sides
+/// that would leave another width do not count.
+priv fn sheet_of(p: Paper, page: u64) -> Paper {
+    let .Some(own) = p.own else { return p }
+    let out = p
+    let m = own[if page == 1 { 0u64 } else if page%2 == 0 { 1 } else { 2 }]
+    if (m.l+m.r-p.margin.l-p.margin.r).abs() < 0.01 { out.margin.l = m.l; out.margin.r = m.r }
+    out.margin.t = m.t
+    out.margin.b = m.b
+    if out.viewport().h < 1.0 { p } else { out }
 }
 
 priv fn length(s: str, whole: f32) -> Option<f32> {
@@ -70,7 +83,7 @@ priv fn margins(mut p: Paper, s: str) -> bool {
     p.margin = base.Edges { t,r,b,l }
     true
 }
-priv struct Descriptor { name: str, value: str, important: bool }
+priv struct Descriptor { name: str, value: str, important: bool, selector: u8 }
 
 /// AtRule is a flat list, so recover the enclosing media/supports conditions
 /// from the CSS tokens only for sheets that actually contain a page rule.
@@ -117,7 +130,7 @@ priv fn descriptors(s: css.Src, a: u32, stop: u32, mut out: Vec<Descriptor>, sel
             if s.toks[i-1].kind is .RBrace { margin_rule(s,start,brace,i-1,selector,mut boxes) }
             continue
         }
-        if selector != 0 || !(s.toks[start].kind is .Ident) { continue }
+        if !(s.toks[start].kind is .Ident) { continue }
         let name = std.text.ascii_lower_str(css.tok_text(s,start))
         let j = start+1
         while j < i && s.toks[j].kind is .Ws { j += 1 }
@@ -131,7 +144,7 @@ priv fn descriptors(s: css.Src, a: u32, stop: u32, mut out: Vec<Descriptor>, sel
             if !value.is_empty() { value.push(" ") }
             value.push(css.tok_text(s,k))
         }
-        out.push(Descriptor { name:move name,value:std.text.ascii_lower_str(value),important })
+        out.push(Descriptor { name:move name,value:std.text.ascii_lower_str(value),important,selector })
     }
 }
 
@@ -162,25 +175,50 @@ pub fn page_setup(size: str, margin: str, landscape: bool, scale: f32, sheets: [
     }
     for priority in [false,true] {
         for d in declarations {
-            if d.important == priority && d.name == "size" { let _ = dimensions(mut p,d.value) }
+            if d.important == priority && d.selector == 0 && d.name == "size" { let _ = dimensions(mut p,d.value) }
         }
     }
     if !margins(mut p,margin) { return .None }
+    let plain = p
+    cascade_margins(mut p,declarations,0)
+    if p.viewport().w < 1.0 || p.viewport().h < 1.0 { return .None }
+    for d in declarations {
+        if d.selector == 0 || !d.name.starts_with("margin") { continue }
+        let own = [p.margin; 3]
+        for i in 0u64..3 {
+            let one = plain
+            cascade_margins(mut one,declarations,i+1)
+            own[i] = one.margin
+        }
+        p.own = .Some(own)
+        break
+    }
+    .Some((p,move boxes))
+}
+
+/// Whether a rule with this page selector is for the page. Page 0 stands for one that no selector matches.
+priv fn on_page(selector: u8, page: u64) -> bool {
+    match selector { 0 => true, 1 => page != 0 && page%2 == 0, 2 => page%2 == 1, _ => page == 1 }
+}
+/// `:first` beats `:left` and `:right`, and those beat rules without a selector.
+priv fn page_rank(selector: u8) -> u8 { match selector { 0 => 0, 3 => 2, _ => 1 } }
+
+priv fn cascade_margins(mut p: Paper, list: [Descriptor], page: u64) {
     for priority in [false,true] {
-        for d in declarations {
-            if d.important != priority { continue }
-            match d.name {
-                "margin" => { let _ = margins(mut p,d.value) }
-                "margin-left" => p.margin.l = length(d.value,p.w) ?? p.margin.l
-                "margin-right" => p.margin.r = length(d.value,p.w) ?? p.margin.r
-                "margin-top" => p.margin.t = length(d.value,p.h) ?? p.margin.t
-                "margin-bottom" => p.margin.b = length(d.value,p.h) ?? p.margin.b
-                _ => {}
+        for rank in 0u8..3 {
+            for d in list {
+                if d.important != priority || page_rank(d.selector) != rank || !on_page(d.selector,page) { continue }
+                match d.name {
+                    "margin" => { let _ = margins(mut p,d.value) }
+                    "margin-left" => p.margin.l = length(d.value,p.w) ?? p.margin.l
+                    "margin-right" => p.margin.r = length(d.value,p.w) ?? p.margin.r
+                    "margin-top" => p.margin.t = length(d.value,p.h) ?? p.margin.t
+                    "margin-bottom" => p.margin.b = length(d.value,p.h) ?? p.margin.b
+                    _ => {}
+                }
             }
         }
     }
-    if p.viewport().w < 1.0 || p.viewport().h < 1.0 { return .None }
-    .Some((p,move boxes))
 }
 
 priv fn ranges(s: str, count: u64) -> Option<Vec<bool>> {
