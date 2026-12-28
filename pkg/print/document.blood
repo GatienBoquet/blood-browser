@@ -15,7 +15,7 @@ pub struct Options {
 
 priv fn furniture(mut p: Pdf, mut s: str, mut db: fonts.FontDb, o: Options, page: u64, total: u64) {
     let face = db.select(fonts.Query { families:["sans-serif"] },'0')
-    let paper = o.paper
+    let paper = sheet_of(o.paper,page)
     s.push("q 0.75 0 0 -0.75 0 ${num(paper.h*0.75)} cm\n")
     if !o.title.is_empty() && paper.margin.t >= 12.0 {
         let title: view str = o.title[..o.title.floor_char_boundary(std.num.min(4096u64,o.title.len()))]
@@ -47,7 +47,7 @@ pub fn pdf(mut t: layout.Tree, d: dom.Document, mut st: css.Styles, mut db: font
     if !(area.w >= 1.0 && area.h >= 1.0) { fail Error { message:"empty print area" } }
     columns(mut t,st,area.h)
     let repeated = paint.repeated_boxes(t,d,st)
-    let pages = paginate(t,st,area.h,repeated)
+    let pages = paginate(t,st,paper,repeated)
     if pages.is_empty() { fail Error { message:"print layout exceeds page or work limit" } }
     let selected = ranges(o.ranges,pages.len()) ?? fail Error { message:"invalid or empty page range" }
     let p = Pdf { w:writer(),by_face:Map.new(),images:Map.new(),states:Map.new(),until:o.until }
@@ -65,27 +65,29 @@ pub fn pdf(mut t: layout.Tree, d: dom.Document, mut st: css.Styles, mut db: font
     let marks = if o.outline { bookmarks(mut p.w,pages,paper,t,d,st) } else { "" }
     let items = links(pages,paper,t,d,st,repeated)
     let overlay = ""
-    if !repeated.is_empty() {
-        let full = base.Rect { x:0.0,y:0.0,w:area.w,h:area.h }
-        band(mut p,mut overlay,mut db,t,d,st,images,paper,full,0.0,o.background,repeated,true)
-    }
     let media = "0 0 ${num(paper.w*0.75)} ${num(paper.h*0.75)}"
     for i in 0..pages.len() {
         let pg = pages[i]
         if pg.id == 0 { continue }
+        let sheet = sheet_of(paper,i+1)
+        if !repeated.is_empty() && (overlay.is_empty() || paper.own.is_some()) {
+            overlay = ""
+            let full = base.Rect { x:0.0,y:0.0,w:area.w,h:sheet.viewport().h }
+            band(mut p,mut overlay,mut db,t,d,st,images,sheet,full,0.0,o.background,repeated,true)
+        }
         let s = ""
-        if pg.header.h > 0.0 { band(mut p,mut s,mut db,t,d,st,images,paper,pg.header,0.0,o.background,repeated,false) }
+        if pg.header.h > 0.0 { band(mut p,mut s,mut db,t,d,st,images,sheet,pg.header,0.0,o.background,repeated,false) }
         let clip = base.Rect { x:0.0,y:pg.top,w:area.w,h:pg.end-pg.top }
         // Only the main page band may own marked content. Repeated headers,
         // overlay streams and margin boxes have no document structure here.
         if o.tagged { p.tags.page = pg.id }
-        band(mut p,mut s,mut db,t,d,st,images,paper,clip,pg.header.h,o.background,repeated,false)
+        band(mut p,mut s,mut db,t,d,st,images,sheet,clip,pg.header.h,o.background,repeated,false)
         let structure = close_tag_page(mut p.tags)
         if !overlay.is_empty() { s.push(overlay) }
         if !o.boxes.is_empty() { margin_boxes(mut p,mut s,mut db,o,i+1,pages.len()) }
         if o.header_footer { furniture(mut p,mut s,mut db,o,i+1,pages.len()) }
         let contents = stream(mut p.w,"",s)
-        let annots = annotations(mut p.w,items,paper,pg,clip)
+        let annots = annotations(mut p.w,items,sheet,pg,clip)
         define(mut p.w,pg.id,"<< /Type /Page /Parent $parent 0 R /MediaBox [$media] /Resources $res 0 R /Contents $contents 0 R /Annots [$annots]$structure >>")
         if p.w.data.len() > 268435456 { fail Error { message:"PDF too large" } }
     }

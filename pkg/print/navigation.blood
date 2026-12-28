@@ -35,9 +35,10 @@ priv fn append_mark(mut list: Vec<Mark>, move mark: Mark) {
 priv struct Link { area: base.Rect, action: str, fixed: bool }
 
 priv fn destination(pages: [Page], paper: Paper, y: f32) -> str {
-    for pg in pages {
+    for i in 0..pages.len() {
+        let pg = pages[i]
         if pg.id == 0 || y < pg.top-0.01 || y >= pg.end-0.01 { continue }
-        let pos = paper.h-paper.margin.t-(pg.header.h+y-pg.top)*paper.scale
+        let pos = paper.h-sheet_of(paper,i+1).margin.t-(pg.header.h+y-pg.top)*paper.scale
         return "[${pg.id} 0 R /XYZ null ${num(pos*0.75)} null]"
     }
     ""

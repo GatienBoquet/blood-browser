@@ -90,9 +90,9 @@ priv fn margin_styles(rules: [MarginRule], page: u64) -> [MarginStyle;16] {
     let out = [MarginStyle {};16]
     for i in 0..rules.len() {
         let r = rules[i]
-        if (r.selector == 1 && page%2 == 1) || (r.selector == 2 && page%2 == 0) || (r.selector == 3 && page != 1) { continue }
+        if !on_page(r.selector,page) { continue }
         let m = out[r.slot]
-        let specificity: u8 = if r.selector == 3 { 2 } else if r.selector == 0 { 0 } else { 1 }
+        let specificity = page_rank(r.selector)
         for j in 0u64..3 {
             let priority = specificity + (if r.important & (1u8 << j.to_u8()) != 0 { 4 } else { 0 })
             if priority < m.rank[j] { continue }
@@ -146,7 +146,7 @@ priv fn margin_position(r:base.Rect,i:u64,width:f32,ascent:f32,descent:f32) -> b
 /// The same physical coordinate space as command-line headers and
 /// footers, independent of content scale. Clip long labels to the margin.
 priv fn margin_boxes(mut p: Pdf, mut s: str, mut db: fonts.FontDb, o: Options, page: u64, total: u64) {
-    let paper = o.paper
+    let paper = sheet_of(o.paper,page)
     let styles = margin_styles(o.boxes,page)
     let face = db.select(fonts.Query { families:["sans-serif"] },'0')
     for i in 0u64..styles.len() {

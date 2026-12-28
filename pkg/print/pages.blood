@@ -91,13 +91,14 @@ priv fn back(bands: [Band], top: f32, end: f32, room: f32) -> f32 {
     }
     at
 }
-priv fn paginate(t: layout.Tree, st: css.Styles, h: f32, repeated: [bool]) -> Vec<Page> {
+priv fn paginate(t: layout.Tree, st: css.Styles, paper: Paper, repeated: [bool]) -> Vec<Page> {
     let c = cuts(t,st,repeated)
     let top: f32 = 0.0
     let pages: Vec<Page> = []
     let bottom = std.num.min(c.last,t.page.h)
     loop {
         if pages.len() >= 2000 || pages.len()*t.boxes.len() > 40_000_000 { return [] }
+        let h = sheet_of(paper,pages.len()+1).viewport().h
         let head = base.Rect { x:0.0,y:0.0,w:0.0,h:0.0 }
         for item in c.headers {
             if item.area.bottom() <= top+0.01 && top < item.end-0.01 && item.area.h < h*0.5 {
