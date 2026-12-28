@@ -436,15 +436,13 @@ priv fn grid(mut c:Ctx,b:u32,w:f32,h:f32) -> Grid {
             a.row = translate_line(a.row,leading_y)
         }
     }
-    if id != NONE {
-        if !c.grids[id].columns.subgrid && leading_x > 0 {
-            prepend_implicit(mut g.x,leading_x)
-            leading_x = 0
-        }
-        if !c.grids[id].rows.subgrid && leading_y > 0 {
-            prepend_implicit(mut g.y,leading_y)
-            leading_y = 0
-        }
+    if leading_x > 0 && (id == NONE || !c.grids[id].columns.subgrid) {
+        prepend_implicit(mut g.x,leading_x)
+        leading_x = 0
+    }
+    if leading_y > 0 && (id == NONE || !c.grids[id].rows.subgrid) {
+        prepend_implicit(mut g.y,leading_y)
+        leading_y = 0
     }
     place_cells(mut g,id != NONE && c.grids[id].flow_column,id != NONE && c.grids[id].dense)
     let cols:u32 = 0
