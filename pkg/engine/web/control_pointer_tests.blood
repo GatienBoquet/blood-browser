@@ -43,3 +43,42 @@ test "pointer: closedby any light-dismisses matched backdrop presses only" {
     p.click("#in")?
     assert p.evaluate("d.open")? == "true"
 }
+
+test "pointer: a click on a row of a list box picks its option" {
+    let p = input_page("<select id=x size=4><option id=a>one<option id=b>two<option id=c disabled>three<option id=e>four</select>")?
+    defer p.close()
+    // Four rows of ten pixels each.
+    assert p.evaluate("""
+        var L=[],box=document.querySelector('#x');
+        box.style.cssText='padding:0;border:0';
+        for(const k of ['mousedown','input','change','click'])box.addEventListener(k,e=>L.push(k+':'+e.target.id));
+        [15,25,35,45].map(y=>document.elementFromPoint(40,y).id).join('')+box.selectedIndex
+        """)? == "\"abce-1\""
+    p.click_at(40.0, 25.0)?
+    assert p.evaluate("L.join(' ')+'|'+box.selectedIndex+(document.activeElement===box)")? == "\"mousedown:b input:x change:x click:b|1true\""
+    // The same one again and a disabled one change nothing.
+    let _ = p.evaluate("L=[]")?
+    p.click_at(40.0, 25.0)?
+    p.click_at(40.0, 35.0)?
+    assert p.evaluate("L.filter(x=>x.startsWith('ch')).length+'|'+box.selectedIndex")? == "\"0|1\""
+    let _ = p.evaluate("box.addEventListener('mousedown',e=>e.preventDefault())")?
+    p.click_at(40.0, 45.0)?
+    assert p.evaluate("box.selectedIndex")? == "1"
+}
+
+test "pointer: Shift and Ctrl clicks extend and toggle the rows of a multiple list box" {
+    let p = input_page("<select id=x multiple size=4 style='padding:0;border:0'><option id=a>one<option id=b>two<option id=c>three<option id=e>four</select>")?
+    defer p.close()
+    let _ = p.evaluate("var n=0,box=document.querySelector('#x'),got=()=>[...box.selectedOptions].map(o=>o.id).join('')+n;box.onchange=()=>n++")?
+    let steps: Vec<(f32, bool, bool, str)> = [(15.0, false, false, "\"a1\""), (35.0, true, false, "\"abc2\""), (25.0, false, true, "\"ac3\""), (45.0, false, true, "\"ace4\""), (45.0, false, false, "\"e5\"")]
+    for s in steps {
+        let at = base.Point { x: 40.0, y: s.0 }
+        let n = pointer_hit(mut p.host, at.x, at.y)
+        let .Some(heap) = p.open_heap(0) else { assert false; return }
+        let packet = Pointer { at, count: 1, shift: s.1, ctrl: s.2 }
+        user_down(mut p.runtimes[heap.ix], n, Pointer { buttons: 1, ..packet })
+        user_up(mut p.runtimes[heap.ix], n, packet)
+        p.close_heap(heap)
+        assert p.evaluate("got()")? == s.3
+    }
+}

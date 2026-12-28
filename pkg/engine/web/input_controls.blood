@@ -107,3 +107,31 @@ priv fn select_key(mut rt: js.Runtime, node: base.NodeId, k: KeyStroke) {
         at += step
     }
 }
+
+/// A finished press on an option of a list box. In a multiple one Ctrl or Cmd turns it over and Shift takes
+/// all from the last one picked without Shift.
+priv fn choose_row(mut rt: js.Runtime, opt: base.NodeId) {
+    let list = option_select(rt.host.doc,opt)
+    if list.is_none() || list_rows(rt.host.doc,list) == 0 || control_disabled(rt.host.doc,list) || option_disabled(rt.host.doc,opt) { return }
+    let before = selected_items(rt.host.doc,list)
+    let items = select_items(rt.host.doc,list)
+    let mods = rt.host.events.input.mods
+    let many = has_html(rt.host.doc,list,"multiple")
+    let from = rt.host.events.input.row_from
+    if many && mods & 1 != 0 && items.contains(from) {
+        let inside = false
+        for item in items {
+            let end = item == from || item == opt
+            let take = (inside || end) && !option_disabled(rt.host.doc,item)
+            option_mark(mut rt.host.doc,item,take)
+            if end && from != opt { inside = !inside }
+        }
+    } else {
+        rt.host.events.input.row_from = opt
+        if many && mods & 10 != 0 {
+            let on = option_marked(rt.host.doc,opt)
+            option_mark(mut rt.host.doc,opt,!on)
+        } else { select_only(mut rt.host.doc,list,opt) }
+    }
+    if selected_items(rt.host.doc,list) != before { input_changed(mut rt,list) }
+}
