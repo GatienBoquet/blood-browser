@@ -80,7 +80,8 @@ priv fn svg_stroke(mut p:Painter,g:Svg,n:base.NodeId,a:Pen,q:raster.Path,bounds:
     if declared > 0.0 && !st.dash.is_empty() {
         // Dashes are in the units that the author measures the path in. Those of a fixed stroke are on the screen.
         let way = if fixed && a.host is .Some(host) && invert(host) is .Some(back) { back.mul(p.m) } else { base.IDENTITY }
-        let route = baseline(q,way)
+        // Measured as closely as the stroke is drawn, or a small path enlarged by its viewBox comes out too short.
+        let route = baseline(q.transformed(way),base.IDENTITY,0.01/std.f32.max(stretch(if fixed { a.host ?? p.m } else { p.m }),1.0e-6))
         if !route.is_empty() {
             let k = route[route.len()-1].end/declared
             for v in mut st.dash { v = sane(v*k) }
@@ -90,6 +91,9 @@ priv fn svg_stroke(mut p:Painter,g:Svg,n:base.NodeId,a:Pen,q:raster.Path,bounds:
     let ink = svg_source(g,a.paint_stroke,a,bounds,a.stroke,a.stroke_alpha)
     if fixed && a.host is .Some(host) { p.c.stroke_fixed(q,st,ink,.SrcOver,host,p.m) } else { p.c.stroke(q,st,ink,.SrcOver) }
 }
+
+/// The most that a transform makes anything longer.
+priv fn stretch(m:base.Affine) -> f32 { std.f32.sqrt(std.f32.max(m.a*m.a+m.b*m.b,m.c*m.c+m.d*m.d)) }
 
 priv fn fixed_stroke(g:Svg,n:base.NodeId) -> bool { svg_property(g,n,css.prop.VECTOR_EFFECT,"vector-effect") == "non-scaling-stroke" }
 
