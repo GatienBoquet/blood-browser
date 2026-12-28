@@ -1,0 +1,53 @@
+namespace paint
+
+/// The colours of a control of 40 by 40 at these points.
+priv fn control(tag: str, kind: str, attrs: [(str,str)], rule: str, at: [(u32,u32)]) -> Vec<base.Color> {
+    let d = dom.Document.new()
+    let root = d.create_element("html")
+    d.append(d.root,root)
+    let n = d.create_element(tag)
+    d.append(root,n)
+    if !kind.is_empty() { d.set_attr(n,base.atom.TYPE,kind) }
+    for (key,value) in attrs {
+        let name = d.atoms.intern(key)
+        d.set_attr(n,name,value)
+    }
+    d.set_attr(n,base.atom.STYLE,"display:block;margin:0;width:40px;height:40px;$rule")
+    let e = css.Engine.new(css.Media {})
+    let st = e.style_all(mut d)
+    let db = fonts.FontDb.new()
+    let tree = layout.run(d,st,mut db,Map.new(),layout.Options { viewport:base.Size { w:60.0,h:60.0 } })
+    let bm = render(tree,d,st,mut db,Images.new(),Options { clip:rect(0.0,0.0,60.0,60.0) })
+    [pixel(bm,p.0,p.1) for p in at]
+}
+
+test "checkboxes, sliders and bars have dark faces in a dark color scheme" {
+    let gray = rgb(59,59,59)
+    let blue = rgb(153,200,255)
+    // The middle of the upper edge, then the middle.
+    let spots = [(20u32,0u32),(20,10)]
+    assert control("input","checkbox",[],"color-scheme:dark",spots) == [rgb(133,133,133),gray]
+    assert control("input","checkbox",[],"",spots) == [rgb(118,118,118),base.WHITE]
+    assert control("input","checkbox",[("checked","")],"color-scheme:dark",spots) == [blue,blue]
+    assert control("input","checkbox",[("disabled","")],"color-scheme:dark",spots) == [rgb(98,98,98),gray]
+    // Left of the knob, and right of it.
+    let ends = [(8u32,20u32),(34,20)]
+    assert control("input","range",[],"color-scheme:dark",ends) == [blue,gray]
+    assert control("input","range",[],"",ends) == [rgb(0,117,255),rgb(239,239,239)]
+    assert control("progress","",[("value",".5")],"color-scheme:dark",ends) == [blue,gray]
+    assert control("meter","",[("value",".5")],"color-scheme:dark",ends) == [rgb(116,179,116),gray]
+}
+
+test "an accent that would not stand out takes the look of the other color scheme" {
+    let ends = [(8u32,20u32),(34,20)]
+    let gray = rgb(59,59,59)
+    let pale = rgb(239,239,239)
+    assert control("input","range",[],"accent-color:yellow",ends) == [rgb(255,255,0),gray]
+    assert control("input","range",[],"accent-color:red",ends) == [rgb(255,0,0),pale]
+    assert control("input","range",[],"accent-color:red;color-scheme:dark",ends) == [rgb(255,0,0),pale]
+    assert control("input","range",[],"accent-color:yellow;color-scheme:dark",ends) == [rgb(255,255,0),gray]
+    // The face around the dot.
+    let ring = [(20u32,4u32)]
+    assert control("input","radio",[("checked","")],"accent-color:yellow",ring) == [gray]
+    assert control("input","radio",[("checked","")],"accent-color:blue",ring) == [base.WHITE]
+}
