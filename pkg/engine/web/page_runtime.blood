@@ -212,7 +212,8 @@ priv fn run_task(mut rt: js.Runtime) -> bool fails { js.Throw } {
         .AskTravel { url, slot, same } => ask_travel(mut rt, url, slot, same)
         .Script(ix) => {
             let name = rt.host.view.scripts.items[ix].url.clone()
-            let source = std.mem.take(mut rt.host.view.scripts.items[ix].src)
+            // The module loader asks for the text of a JSON module later.
+            let source = if rt.host.view.scripts.items[ix].json { "" } else { std.mem.take(mut rt.host.view.scripts.items[ix].src) }
             let module = rt.host.view.scripts.items[ix].module
             if rt.host.view.scripts.items[ix].made && !rt.host.view.csp.is_empty() {
                 let node = rt.host.view.scripts.items[ix].node
