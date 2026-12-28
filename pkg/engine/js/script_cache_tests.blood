@@ -279,7 +279,7 @@ test "neither a page's script nor a client's reaches another client" {
         let rt = page_at("https://a.test/", mut c)?
         defer { page_ends(mut rt, mut c); rt.close_reusing(mut c) }
         assert rt.eval_external(src, "x.js")? == Value.int(1)
-        assert rt.eval_client("(1)${std.text.repeat(" ", 9000)}", "")? == Value.int(1)
+        assert rt.eval_client("(()=>1)()${std.text.repeat(" ", 9000)}", "")? == Value.int(1)
     }
     assert c.trees.len() == 2
 }
