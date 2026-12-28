@@ -34,6 +34,17 @@ priv fn hidden(h: Host, n: base.NodeId) -> bool {
     false
 }
 
+/// A transition of `display` still shows this element, whatever its rules say now.
+priv fn held(h: Host, n: base.NodeId, pseudo: css.Pseudo) -> bool {
+    for a in h.cssom.anims_of.get((h.at, n.ix)) ?? [] {
+        let x: view Anim = h.cssom.anims[a]
+        if !x.loose && x.doc == h.at && x.kind is .Transition { prop, pseudo: q, .. } && prop == css.prop.DISPLAY && q == pseudo {
+            if play_state(h, a) is .Running | .Paused { return true }
+        }
+    }
+    false
+}
+
 /// After a style pass: what it means for transitions and CSS animations.
 /// True when the old IDs are still in the current pool. Only the
 /// no-motion path can use them to rebind an attribute journal.
@@ -90,7 +101,8 @@ pub fn styles_changed(mut h: Host, before: StylesBefore, sheets: bool = false) -
             if !runs.is_empty() || css.has_transition(h.view.styles,now) {
                 // A newly rendered element has no before-change style.
                 // Compare two ids from the new pool, not one from each.
-                let shown = if old is .Some(o) { css.rendered_style(o, was) } else { css.rendered_style(h.view.styles, was) }
+                let shown = (if old is .Some(o) { css.rendered_style(o, was) } else { css.rendered_style(h.view.styles, was) }) ||
+                    !runs.is_empty() && held(h, base.NodeId { ix: s.0 }, s.1)
                 if shown { transitions_for(mut h,s.0,s.1,now,was,old,mut equal,mut known,runs.view_of()) }
                 else if h.view.styles.starts.lookup(now) is .Some(start) { transitions_for(mut h,s.0,s.1,now,start,.None,mut same_start,mut known,runs.view_of()) }
             }
@@ -108,7 +120,7 @@ pub fn styles_changed(mut h: Host, before: StylesBefore, sheets: bool = false) -
         let site: Option<(base.NodeId, css.Pseudo)> = match h.cssom.anims[a].kind { .Script => .None, .Css { node, pseudo, .. } => .Some((node, pseudo)), .Transition { node, pseudo, .. } => .Some((node, pseudo)) }
         let .Some(w) = site else { continue }
         let id = plain_id(h.view.styles, w.0.ix, w.1)
-        let gone = id == css.NO_STYLE || !connected(h.doc, w.0) || hidden(h, w.0) || !(h.cssom.anims[a].kind is .Transition { .. }) && !css.has_animation(h.view.styles, id)
+        let gone = id == css.NO_STYLE || !connected(h.doc, w.0) || hidden(h, w.0) && (!held(h, w.0, .None) || hidden(h, flat_parent(h.doc, w.0))) || !(h.cssom.anims[a].kind is .Transition { .. }) && !css.has_animation(h.view.styles, id)
         if gone { let_go(mut h, a) }
     }
     retained
@@ -201,8 +213,15 @@ priv fn transitions_for(mut h: Host, n: u32, pseudo: css.Pseudo, now: u32, was: 
             let_go(mut h,a)
         }
     }
-    if props.is_empty() || was == css.NO_STYLE || hidden(h, node) { return }
-    let shown = if old is .Some(o) { !(css.display_of(o, was) is .None) } else { !(css.display_of(h.view.styles, was) is .None) }
+    if props.is_empty() || was == css.NO_STYLE { return }
+    let kept = pseudo is .None && held(h, node, .None)
+    if hidden(h, node) {
+        // Its rules take it away. Only a transition of `display` itself puts that off, and lets the others run.
+        if !(pseudo is .None) || !props.contains(css.prop.DISPLAY) || hidden(h, flat_parent(h.doc, node)) { return }
+        let .Some(r) = transition_rule(h.view.styles,now,css.prop.DISPLAY) else { return }
+        if !r.discrete || r.duration + r.delay <= 0.0 { return }
+    }
+    let shown = kept || (if old is .Some(o) { !(css.display_of(o, was) is .None) } else { !(css.display_of(h.view.styles, was) is .None) })
     if !shown { return }
     for p in props {
         // The loop above has already cancelled every transition whose
@@ -223,7 +242,7 @@ priv fn transitions_for(mut h: Host, n: u32, pseudo: css.Pseudo, now: u32, was: 
                 let way = h.cssom.anims[a].way.at(c.progress ?? 0.0, false)
                 let x = h.cssom.anims[a].from.clone()
                 let y = h.cssom.anims[a].to.clone()
-                from = css.interpolate(p, x, y, way) ?? (if way < 0.5 { x.clone() } else { y.clone() })
+                from = css.interpolate(p, x, y, way) ?? css.switched(p, x, y, way)
                 back = from.clone()
                 if css.same_value(h.cssom.anims[a].reverse_from, after) {
                     let old_turn = h.cssom.anims[a].shortening

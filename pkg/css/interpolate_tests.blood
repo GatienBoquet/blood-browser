@@ -87,3 +87,22 @@ test "a scale in percent is the same value as one in numbers, so nothing starts 
     assert !same_value(read("rotate(10000000deg) scaleX(50%)"), read("rotate(10000040deg) scaleX(0.5)"))
     assert !same_value(read("scaleX(50%)"), read("none")) && !same_value(read("translateX(50%)"), read("translateX(0.5px)"))
 }
+
+priv fn halfway(p: u16, a: Val, b: Val, t: f64) -> str {
+    let stops = [Stop { offset: 0.0, frame: 0, composite: 0, v: a.clone() }, Stop { offset: 1.0, frame: 1, composite: 0, v: b.clone() }]
+    val_text(at_progress(p, AnimSample { frames: [], progress: t }, stops, Val.Kw(0)))
+}
+test "display and content-visibility show the element all the way between shown and gone" {
+    let none = Val.Kw(kw.NONE)
+    let block = Val.Kw(kw.BLOCK)
+    let flex = Val.Kw(kw.FLEX)
+    for t in [0.1f64,0.9] {
+        assert halfway(prop.DISPLAY,none,block,t) == "block"
+        assert halfway(prop.DISPLAY,flex,none,t) == "flex"
+        assert halfway(prop.CONTENT_VISIBILITY,Val.Kw(kw.VISIBLE),Val.Kw(kw.HIDDEN),t) == "visible"
+    }
+    assert halfway(prop.DISPLAY,flex,none,1.0) == "none"
+    assert halfway(prop.DISPLAY,none,flex,0.0) == "none"
+    assert halfway(prop.DISPLAY,block,flex,0.4) == "block"
+    assert halfway(prop.DISPLAY,block,flex,0.5) == "flex"
+}
