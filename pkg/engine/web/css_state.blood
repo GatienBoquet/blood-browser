@@ -24,7 +24,7 @@ pub struct Cssom {
     pub rule_fonts: Map<u32, Handle>
     /// Animations of every document (anim_model.blood). Entries stay: scripts name them by index.
     pub anims: Vec<Anim> = []
-    /// Those that come from CSS, by document and element: thousands of elements can each have one.
+    /// Those that come from CSS, and transitions of `display`, by document and element: thousands of elements can each have one.
     pub anims_of: Map<(u32, u32), Vec<u32>> = Map.new()
     pub effects: Vec<Effect> = []
     pub anim_seq: u32 = 0

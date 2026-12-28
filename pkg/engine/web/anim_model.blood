@@ -407,10 +407,11 @@ pub fn new_anim(mut h: Host, effect: u32, move kind: AnimKind) -> u32 {
     h.cssom.anim_seq += 1
     let seq = h.cssom.anim_seq
     let doc = h.at
-    if kind is .Css { node, .. } {
-        let mine = h.cssom.anims_of.remove((doc, node.ix)) ?? []
+    let of = match kind { .Css { node, .. } => node.ix, .Transition { node, prop, .. } if prop == css.prop.DISPLAY => node.ix, _ => NO_SLOT }
+    if of != NO_SLOT {
+        let mine = h.cssom.anims_of.remove((doc, of)) ?? []
         mine.push(id)
-        h.cssom.anims_of.insert((doc, node.ix), move mine)
+        h.cssom.anims_of.insert((doc, of), move mine)
     }
     h.cssom.anims.push(Anim { doc, kind: move kind, effect, seq })
     if effect != NO_SLOT { h.cssom.effects[effect].anim = id }
