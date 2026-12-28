@@ -219,6 +219,7 @@ priv fn paint_control(mut p: Painter, mut db: fonts.FontDb, v: View, b: u32, nam
         return
     }
     if input && is_word(kind,"color") {
+        if native_frame(v,b) { widget(mut p,r,2.0,edge,theme_face(s.background,true)) }
         let area = content_box(v,b)
         let swatch = snap(rect(area.x+2.0,area.y+min2(4.0,area.h*0.5),area.w-4.0,max2(2.0,area.h-8.0)),v.scale)
         let value = v.images.editors.get(n.ix) ?? base.own(attr(d,n,"value"))

@@ -87,6 +87,25 @@ test "color input paints the selected swatch inside its button face" {
     assert pixel(bm,20,15) == rgb(68,119,170)
 }
 
+test "color input has the edge and face of a button until the page gives it others" {
+    for (rule,edge,face) in [("",rgb(118,118,118),rgb(239,239,239)),("color-scheme:dark",rgb(133,133,133),rgb(107,107,107)),("border:1px solid red;background:lime",rgb(255,0,0),rgb(0,255,0))] {
+        let d = dom.Document.new()
+        let root = d.create_element("html")
+        d.append(d.root,root)
+        let n = d.create_element("input")
+        d.append(root,n)
+        d.set_attr(n,base.atom.TYPE,"color")
+        d.set_attr(n,base.atom.STYLE,"display:block;margin:0;$rule")
+        let e = css.Engine.new(css.Media {})
+        let st = e.style_all(mut d)
+        let db = fonts.FontDb.new()
+        let tree = layout.run(d,st,mut db,Map.new(),layout.Options { viewport:base.Size { w:80.0,h:60.0 } })
+        let bm = render(tree,d,st,mut db,Images.new(),Options { clip:rect(0.0,0.0,80.0,60.0) })
+        assert pixel(bm,25,0) == edge
+        assert pixel(bm,25,2) == face
+    }
+}
+
 test "auto outline straddles the specified edge without affecting CSSOM" {
     let d = dom.Document.new()
     let n = d.create_element("div")
