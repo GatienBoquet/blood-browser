@@ -22,3 +22,12 @@ test "single select navigation skips hidden and disabled entries without wrappin
     p.press("ArrowDown")?
     assert p.evaluate("sel.selectedIndex")? == "0"
 }
+
+test "Home, End, PageUp and PageDown move a slider" {
+    let p = input_page("<input type=range min=0 max=50 value=20 step=2><input type=range disabled>")?
+    defer p.close()
+    let _ = p.evaluate("var el=document.querySelector('input'),seen=[];el.oninput=()=>seen.push('i');el.onchange=()=>seen.push(el.value)")?
+    p.press("Tab")?
+    for k in ["PageUp", "PageDown", "End", "PageUp", "Home", "PageDown", "ArrowUp"] { p.press(k)? }
+    assert p.evaluate("seen.join(' ')")? == "\"i 26 i 20 i 50 i 0 i 2\""
+}
