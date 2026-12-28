@@ -1,0 +1,35 @@
+name: Perf
+on: { push: { branches: ['perf/run-css-2'] } }
+permissions: { contents: read }
+concurrency: { group: 'run-css-2', cancel-in-progress: true }
+jobs:
+  test:
+    name: ${{ matrix.ref }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { ref: 'perf/t-css-2-svg-path-length', base: '658e97f65d88883c766573f0af973c47211acc61', files: 'pkg/paint/svg_path_length_tests.blood pkg/paint/render_tests.blood pkg/paint/resource_tests.blood pkg/paint/svg_inherit_tests.blood pkg/paint/svg_text_pattern_tests.blood pkg/paint/svg_viewport_tests.blood' }
+          - { ref: 'perf/t-css-2-svg-image-one-size', base: '658e97f65d88883c766573f0af973c47211acc61', files: 'pkg/paint/svg_image_size_tests.blood pkg/paint/render_tests.blood pkg/paint/resource_tests.blood pkg/paint/svg_natural_tests.blood pkg/paint/svg_viewport_tests.blood' }
+          - { ref: 'perf/t-css-2-column-wrap-width', base: '658e97f65d88883c766573f0af973c47211acc61', files: 'pkg/layout/column_wrap_width_tests.blood pkg/layout/column_fit_tests.blood pkg/layout/flex_advance_tests.blood pkg/layout/flex_baseline_tests.blood pkg/layout/flex_image_tests.blood pkg/layout/flex_ratio_tests.blood pkg/layout/flex_tests.blood pkg/layout/fuzz_tests.blood pkg/layout/generation_tests.blood pkg/layout/ratio_wrap_tests.blood pkg/layout/reuse_tests.blood' }
+          - { ref: 'perf/t-css-2-grid-unknown-names', base: '658e97f65d88883c766573f0af973c47211acc61', files: 'pkg/layout/grid_names_tests.blood pkg/css/subgrid_tests.blood pkg/layout/grid_limits_tests.blood pkg/layout/grid_tests.blood pkg/layout/percent_tests.blood' }
+          - { ref: 'perf/t-css-2-hidden-content-size', base: '658e97f65d88883c766573f0af973c47211acc61', files: 'pkg/layout/hidden_content_tests.blood pkg/engine/web/auto_visibility_tests.blood pkg/engine/web/disclosure_tests.blood pkg/engine/web/disclosure_text_tests.blood pkg/engine/web/dom_disclosure_tests.blood' }
+          - { ref: 'perf/t-css-2-fixed-table-minimum', base: '658e97f65d88883c766573f0af973c47211acc61', files: 'pkg/layout/cell_tests.blood pkg/layout/fuzz_tests.blood pkg/layout/table_height_tests.blood pkg/layout/table_tests.blood pkg/layout/table_zero_baseline_tests.blood' }
+          - { ref: 'perf/t-css-2-monospace-size-keywords', base: '658e97f65d88883c766573f0af973c47211acc61', files: 'pkg/css/fixed_default_tests.blood pkg/css/legacy_hints_tests.blood pkg/css/quirks_tests.blood pkg/css/sharing_tests.blood pkg/css/standard_family_tests.blood pkg/css/ua_tests.blood pkg/engine/web/css_tests.blood' }
+          - { ref: 'perf/t-css-2-flex-last-baseline', base: '658e97f65d88883c766573f0af973c47211acc61', files: 'pkg/layout/button_line_tests.blood pkg/layout/flex_advance_tests.blood pkg/layout/flex_baseline_tests.blood pkg/layout/flex_image_tests.blood pkg/layout/flex_ratio_tests.blood pkg/layout/flex_tests.blood pkg/layout/inline_edge_tests.blood' }
+
+    env: { BLOOD_TEST_COHORT: 1, BLOOD_TEST_VM: 1 }
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ matrix.ref }}", fetch-depth: 0 }
+      - run: packaging/ci/provision-compiler-memory.sh > /dev/null; sudo apt-get update -qq; sudo apt-get install -y -qq clang lld fonts-liberation > /dev/null; ./install.sh toolchain > /dev/null
+      - name: GREEN
+        run: export PATH="$HOME/.blood/bin:$PATH"; blood test ${{ matrix.files }} --no-color 2>&1 | sed 's/^/GREEN /'; exit ${PIPESTATUS[0]}
+      - name: RED
+        if: always()
+        run: |
+          export PATH="$HOME/.blood/bin:$PATH"
+          git diff --name-only --diff-filter=MD ${{ matrix.base }} HEAD -- pkg | grep -v '_tests\.blood$' | xargs -r git checkout ${{ matrix.base }} --
+          blood test ${{ matrix.files }} --no-color 2>&1 | sed 's/^/RED /' || true
