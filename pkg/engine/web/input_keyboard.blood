@@ -362,7 +362,29 @@ priv fn control_key(mut rt: js.Runtime, n: base.NodeId, typ: str, k: KeyStroke) 
             synthetic_click(mut rt, to, true)
             return
         }
-    } else if typ == "range" && (on || back) { step_input(mut rt, n, k.key is "ArrowUp" | "ArrowRight") }
+    } else if typ == "range" {
+        if on || back { step_input(mut rt, n, k.key is "ArrowUp" | "ArrowRight") } else { slide_key(mut rt, n, k.key) }
+    }
+}
+
+/// Home and End go to the ends of a range, Page Up and Page Down a tenth of it or a step, whichever is more.
+priv fn slide_key(mut rt: js.Runtime, n: base.NodeId, key: str) {
+    let lo = input_parse("range", ha(rt.host.doc, n, "min"))
+    let hi = input_parse("range", ha(rt.host.doc, n, "max"))
+    if !lo.is_finite() { lo = 0.0 }
+    if !hi.is_finite() { hi = 100.0 }
+    let old = HTMLInputElement_value(rt, n)
+    let by = std.f64.max((hi - lo) / 10.0, input_step(rt.host.doc, n, "range"))
+    let x = match key {
+        "Home" => lo
+        "End" => hi
+        "PageUp" => input_num(old) + by
+        "PageDown" => input_num(old) - by
+        _ => return
+    }
+    // Setting it keeps it within the range and on a step.
+    HTMLInputElement_set_value_as_number(mut rt, n, x) catch { js.Throw { .. } => return }
+    if HTMLInputElement_value(rt, n) != old { input_changed(mut rt, n) }
 }
 
 priv fn step_input(mut rt: js.Runtime, n: base.NodeId, up: bool) {
