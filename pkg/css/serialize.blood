@@ -111,6 +111,12 @@ priv fn long_text(s: Styles, id: u32, prop_id: u16) -> str {
             if b.content_visibility_hidden { return "hidden" }
             return "visible"
         }
+        prop.FILTER | prop.BACKDROP_FILTER => if id < s.resolved.len() && inherited(s, id, p) is .Some(v) {
+            // Bytes hold only sRGB: a wider colour is in the resolved value.
+            let cur = Paint { c: t.color }
+            if inherited(s, id, prop.COLOR) is .Some(Val.Wide(w)) { cur.wide = .Some(w) }
+            return val_text(settled_filter(v, ColorCtx { dark: t.dark, cur }))
+        }
         prop.OVERFLOW_X => return overflow_text(b.overflow_x)
         prop.OVERFLOW_Y => return overflow_text(b.overflow_y)
         prop.BOX_SHADOW => return shadow_text(b.box_shadows, true)
@@ -218,6 +224,24 @@ pub fn computed_text(styles: Styles, n: base.NodeId, pseudo: Pseudo, property: s
     long_text(styles, id, p)
 }
 
+/// Filter functions with their defaults filled in, percentages as numbers, and a shadow's colour settled.
+priv fn settled_filter(v: Val, cc: ColorCtx) -> Val {
+    if v is .Seq(xs) { return .Seq([settled_filter(x, cc) for x in xs]) }
+    let .Fn { name, args } = v else { return v.clone() }
+    if name == kw.DROP_SHADOW {
+        let s = one_shadow(args, cc)
+        let color = settle_paint(.Kw(kw.CURRENTCOLOR), cc)
+        for x in args { if color_value(x) { color = settle_paint(x, cc) } }
+        let parts: Vec<Val> = [move color]
+        for x in [s.dx, s.dy, s.blur] { parts.push(.Dim { v: x.to_f64(), u: .Px }) }
+        return .Fn { name, args: move parts }
+    }
+    let full = filter_full(v)
+    if name is kw.GRAYSCALE | kw.INVERT | kw.SEPIA | kw.OPACITY && full is .Fn { args: ys, .. } && ys.len() == 1 && ys[0] is .Num(x) && x > 1.0 {
+        return .Fn { name, args: [Val.Num(1.0)] }
+    }
+    full
+}
 priv fn shadow_text(items: [Shadow], box: bool) -> str {
     if items.is_empty() { return "none" }
     let parts: Vec<str> = []
