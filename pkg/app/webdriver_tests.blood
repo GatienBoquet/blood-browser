@@ -60,6 +60,43 @@ test "WebDriver distinguishes the keypad and right modifiers from printable text
     assert wd_key('a',wd_modifier(0xe050)).text == "A"
 }
 
+test "WebDriver calls displayed what there is something of to see" {
+    let c = Cdp {
+        id: "target", config: CdpPageConfig {}, objects: Map.new(), functions: Map.new()
+        net: NetLog { reqs: Map.new() }, streams: Map.new(), cover: Coverage { used: Set.new() }
+        trace: Trace { events: std.bytes.Bytes.new(), before: Map.new() }, tx: std.bytes.Bytes.new(), rng: 0
+    }
+    c.frames.push(FrameRec { doc: 0, id: "target", loader: "first", url: "https://example.test/" })
+    let p = web.Page.open(net.Handle.offline()?, web.PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    // Recorded with ChromeDriver.
+    let _ = p.set_content("""
+    <body style="margin:0"><style>.a{height:0;overflow:hidden}</style>
+    <div class="a no" data-w=no>t<p data-w=no>in</p></div><details><summary data-w=yes>s</summary><p data-w=no>x</p></details>
+    <details open><summary>s</summary><p data-w=yes>x</p></details><div data-w=no style="position:absolute;left:-999px">x</div>
+    <select><option data-w=yes>a<option data-w=yes selected>b</select><select style="display:none"><option data-w=no>c</select>
+    <div style="overflow:hidden;width:10px;height:10px"><i data-w=no style="margin-left:50px">x</i></div>
+    <div style="overflow:auto;width:50px;height:20px"><p data-w=yes style="margin-top:300px">x</p></div>
+    <div data-w=yes style="height:0"><p data-w=yes>vis</p></div><div data-w=no></div><span data-w=no></span>
+    <div class=a><div data-w=yes style="position:fixed;left:0;top:0">f</div></div><div data-w=yes style="display:contents"><p>c</p></div>
+    <div style="overflow:hidden;height:20px"><p data-w=yes style="margin:0">one</p><p data-w=no style="margin:50px 0">two</p></div>
+    <div style="height:3000px"></div><p data-w=yes>below</p>
+    """, "https://example.test/")
+    p.wait(.Load, 2000)?
+    let query = css.parse_selector("[data-w]") ?? fail std.NotFound {}
+    let wrong = ""
+    let nodes = css.query(p.host.doc, p.host.doc.root, query, false)
+    assert nodes.len() == 20
+    let .Some(h) = p.open_heap(0) else { assert false; return }
+    for i in 0..nodes.len() {
+        let want = if attr_text(p.runtimes[h.ix].host.doc, nodes[i], "data-w") == "yes" { "true" } else { "false" }
+        let got = try element_in(mut c, mut p.runtimes[h.ix], 0, nodes[i], ["GET element", "x", "displayed"], .Null)
+        if !(got is .Ok(s) && s == want) { wrong.push("$i ") }
+    }
+    p.close_heap(h)
+    assert wrong == ""
+}
+
 test "Shared driver listener requires authentication and enforces remote defaults" {
     let args: Vec<str> = ["serve", "--webdriver", "--cdp", "--host", "0.0.0.0", "--max-clients", "4"]
     let cfg = driver_config(args,"test-only")?

@@ -222,6 +222,65 @@ priv fn shared_rect(h: Host, o: IntersectionObserver, target: base.NodeId, bound
     if explicit { r = map_bounds(box_matrix(h, top, layout.NONE), r) }
     meet(r, bounds)
 }
+/// Whether `n` or something in it has an area that could be brought into view: not cut away by a box around it that
+/// doesn't scroll, and not off the page to the left or above.
+pub fn has_visible_area(mut h: Host, n: base.NodeId) -> bool {
+    h.ensure_layout()
+    let at = n
+    while at.is_some() {
+        let i = at
+        at = h.doc.next_in(at, n)
+        let named = i
+        while named.is_some() && !(h.doc.at(named).kind is .Element) { named = h.doc.at(named).parent }
+        if inner_skipped(h, named) { continue }
+        let b = if i.ix < h.view.tree.of_node.len() { h.view.tree.of_node[i.ix] } else { layout.NONE }
+        if b == layout.NONE {
+            // What has no box of its own, such as a shape in a drawing.
+            for r in client_rects(mut h, i) { if r.w > 0.0 && r.h > 0.0 { return true } }
+            continue
+        }
+        if h.view.tree.boxes[b].kind is .Inline | .Text | .Break {
+            let owner = line_owner(h, b)
+            if owner == layout.NONE { continue }
+            for r in frag_rects(h, b, owner) {
+                if left_over(h, owner, r.offset(-h.view.tree.boxes[owner].scroll_x, -h.view.tree.boxes[owner].scroll_y), true) { return true }
+            }
+        } else if left_over(h, b, base.Rect { x: 0.0, y: 0.0, w: h.view.tree.boxes[b].w, h: h.view.tree.boxes[b].h }, false) { return true }
+    }
+    false
+}
+/// Closed details and `content-visibility: hidden` around `n`, or on it.
+priv fn inner_skipped(h: Host, n: base.NodeId) -> bool {
+    let up = n
+    while up.is_some() {
+        let id = css.style_id(h.view.styles, up, .None)
+        if id < h.view.styles.pool.len() && h.view.styles.pool[id].content_visibility_hidden { return true }
+        if in_skipped_slot(h, up) { return true }
+        up = h.doc.at(up).parent
+    }
+    false
+}
+priv fn left_over(h: Host, b: u32, area: base.Rect, inside: bool) -> bool {
+    let r = area
+    let at = b
+    if inside && cuts(h, at) { r = meet(r, padding_rect(h, at)) ?? return false }
+    loop {
+        if r.w <= 0.0 || r.h <= 0.0 { return false }
+        r = map_bounds(box_matrix_step(h, at), r)
+        let up = h.view.tree.boxes[at].origin
+        if up == layout.NONE || up == 0 { break }
+        r = r.offset(0.0 - h.view.tree.boxes[up].scroll_x, 0.0 - h.view.tree.boxes[up].scroll_y)
+        if cuts(h, up) { r = meet(r, padding_rect(h, up)) ?? return false }
+        at = up
+    }
+    r.right() > 0.0 && r.bottom() > 0.0
+}
+/// Whether the box cuts off what runs over and nobody can scroll to it.
+priv fn cuts(h: Host, b: u32) -> bool {
+    if !clips(h, b) { return false }
+    let p: view css.ComputedStyle = h.view.styles.pool[h.view.tree.boxes[b].style]
+    !(p.overflow_x is .Auto | .Scroll) && !(p.overflow_y is .Auto | .Scroll)
+}
 /// From a box's own coordinates to those of its origin, before scrolling.
 priv fn box_matrix_step(h: Host, b: u32) -> base.Affine {
     let place = moved(h.view.tree.boxes[b].x, h.view.tree.boxes[b].y)

@@ -239,9 +239,20 @@ priv fn element_in(mut c: Cdp, mut rt: js.Runtime, f: u32, n: base.NodeId, parts
             "${!css.matches(rt.host.doc, n, list)}"
         }
         "selected" => "${(tag == "option" && web.HTMLOptionElement_selected(rt.host.doc, n)) || (tag == "input" && web.HTMLInputElement_checked(rt.host.doc, n))}"
-        "displayed" => "${!unseen(rt.host, n) && not_hidden(rt.host, n) && !web.node_boxes(mut rt.host, n).is_empty()}"
+        "displayed" => "${displayed(mut rt, n)}"
         _ => fail wd_error("unknown command", action)
     }
+}
+
+/// What Selenium calls displayed: there is some of it to see, if need be after scrolling. An option goes by its list.
+priv fn displayed(mut rt: js.Runtime, node: base.NodeId) -> bool {
+    let n = node
+    if tag_of(rt.host.doc, n) is "option" | "optgroup" {
+        while n.is_some() && tag_of(rt.host.doc, n) != "select" { n = rt.host.doc.at(n).parent }
+        if n.is_none() { return false }
+    }
+    rt.host.ensure_layout()
+    !unseen(rt.host, n) && not_hidden(rt.host, n) && (tag_of(rt.host.doc, n) == "body" || web.has_visible_area(mut rt.host, n))
 }
 
 /// Its own `visibility`, which it may have from around it.
