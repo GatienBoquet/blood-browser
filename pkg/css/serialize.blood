@@ -120,6 +120,9 @@ priv fn long_text(s: Styles, id: u32, prop_id: u16) -> str {
         prop.TEXT_SHADOW => return shadow_text(t.shadows, false)
         prop.TRANSFORM => if matrix_text(s, id) is .Some(m) { return base.own(m) }
         prop.OPACITY => return num_text(b.opacity.to_f64())
+        prop.TRANSLATE | prop.ROTATE | prop.SCALE => if id < s.resolved.len() && inherited(s, id, p) is .Some(v) && key(v) != kw.NONE {
+            return val_text(shortest(p, v))
+        }
         _ => {}
     }
     if p is prop.MIN_WIDTH | prop.MIN_HEIGHT && id < s.resolved.len() {
@@ -246,6 +249,26 @@ priv fn shadow_text(items: [Shadow], box: bool) -> str {
     std.text.join(parts, ", ")
 }
 priv fn radians(v: f32) -> f64 { v.to_f64() * std.f64.PI / 180.0 }
+
+/// `translate`, `rotate` or `scale` without the parts that say nothing, and percentages of `scale` as numbers.
+priv fn shortest(p: u16, v: Val) -> Val {
+    if p == prop.SCALE { return shortened(p, parts_of(p, v)) }
+    let .Seq(xs) = v else { return v.clone() }
+    if p == prop.TRANSLATE { return shortened(p, xs.clone()) }
+    if xs.len() == 2 && xs[0] is .Kw(kw.Z) { return xs[1].clone() }
+    // Three numbers for one of the axes, either way round.
+    if xs.len() != 4 { return v.clone() }
+    let .Dim { v: angle, u } = xs[3] else { return v.clone() }
+    let at: u64 = 3
+    for i in 0..3 {
+        if scalar(xs[i]) == 0.0 { continue }
+        if at != 3 { return v.clone() }
+        at = i
+    }
+    if at == 3 { return v.clone() }
+    let turn = Val.Dim { v: if scalar(xs[at]) < 0.0 { -angle } else { angle }, u }
+    if at == 2 { turn } else { .Seq([Val.Kw(if at == 0 { kw.X } else { kw.Y }), move turn]) }
+}
 
 /// Combine transform functions in list order before the transform-origin
 /// translation. Percentages use the border box, not the overflow rectangle.
