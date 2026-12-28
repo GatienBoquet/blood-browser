@@ -42,6 +42,8 @@ pub struct FieldState {
     pub error: str = ""
     pub indeterminate: bool = false
     pub clicking: bool = false
+    /// Where the last click on an image button was, from its padding edge.
+    pub spot: (i32, i32) = (0, 0)
     pub constructing: bool = false
     pub files: Option<js.Root> = .None
     pub attached: bool = false
