@@ -47,7 +47,8 @@ priv fn loop_native(mut rt: js.Runtime, id: u32, a: js.Args) -> js.Value fails {
         let text = trusted(mut rt, f, .Script, "${if rt.host.platform.realm.worker_cls == 0 { "Window" } else { "WorkerGlobalScope" }} ${if id == 2 { "setInterval" } else { "setTimeout" }}")?
         f = rt.str(text)
     }
-    let delay = if kind is .Timer && a.argc > 1 { rt.to_number(rt.arg(a, 1))?.to_u32() } else { 0 }
+    // The delay is a WebIDL `long`: `Infinity` is 0 and 2 ** 31 is negative, which counts as 0.
+    let delay = if kind is .Timer && a.argc > 1 { std.num.max(0i32, rt.to_int32(rt.arg(a, 1))?).to_u32() } else { 0 }
     let args: Vec<js.Root> = []
     if kind is .Timer && a.argc > 2 {
         for i in 2..a.argc { args.push(rt.root(rt.arg(a, i))) }
