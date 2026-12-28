@@ -437,6 +437,31 @@ priv fn padded_extent(mut c:Ctx,b:u32) -> base.Point {
     base.Point { x:fmax(0.0,bd.l + pad.l - low_x),y:fmax(0.0,bd.t + pad.t - low_y) }
 }
 
+/// Where the text of a `pre-wrap` block ends for scrolling, relative to its border box, when spaces at the end
+/// of a line hang: at the content edge, or further where something else doesn't fit.
+priv fn hanging_end(c: Ctx, b: u32) -> Option<f32> {
+    let x = c.t.boxes[b]
+    let end = c.left_edge(b) + x.w - c.bp_x(b)
+    let hangs = false
+    for j in x.lines_from..x.lines_to {
+        let line = c.t.lines[j]
+        if line.hang > 0.0 { hangs = true }
+        end = fmax(end,line.x + line.w - line.hang)
+    }
+    if hangs { .Some(end) } else { .None }
+}
+
+/// Whether inline content `b` stays where the lines of `block` put it, with nothing of its own sticking out.
+priv fn in_lines(c: Ctx, b: u32, block: u32) -> bool {
+    if c.t.boxes[b].kind is .Inline && c.t.boxes[b].scroll_w + c.t.boxes[b].border.l > c.t.boxes[b].w + EPS { return false }
+    let at = b
+    while at != block && at != NONE {
+        if c.w[at].rx != 0.0 { return false }
+        at = c.t.boxes[at].parent
+    }
+    true
+}
+
 /// Postorder by coordinate origin, not insertion order (anonymous wrappers come last).
 priv fn overflow(mut c: Ctx, styles: css.Styles) {
     let n = c.t.boxes.len().to_u32()
@@ -444,6 +469,7 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
     // How far content reaches beyond the padding box at its start.
     let left: Vec<f32> = Vec.filled(n.to_u64(),0.0)
     let top: Vec<f32> = Vec.filled(n.to_u64(),0.0)
+    let hung: Map<u32,f32> = Map.new()
     for b in 0..n {
         let p = c.t.boxes[b].origin
         if p != NONE { count[p] += 1 }
@@ -452,6 +478,9 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
         c.t.boxes[b].scroll_w = fmax(0.0,c.t.boxes[b].w - bd.l - bd.r)
         c.t.boxes[b].scroll_h = fmax(0.0,c.t.boxes[b].h - bd.t - bd.b)
         if !(c.t.boxes[b].kind is .Text | .Inline) { c.t.boxes[b].scroll_back = runs_back(c,b) }
+        if c.t.boxes[b].lines_to > c.t.boxes[b].lines_from && c.tx(b).ws is .PreWrap && !c.tx(b).rtl && c.tx(b).mode is .HorizontalTb {
+            if hanging_end(c,b) is .Some(end) { hung.insert(b,end) }
+        }
         if b != 0 && !c.has(b,W_VIEWPORT_OVERFLOW) &&
             (!(c.st(b).overflow_x is .Visible | .Clip) || !(c.st(b).overflow_y is .Visible | .Clip)) {
             let begins = padded_extent(mut c,b)
@@ -516,6 +545,7 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
                         low_y = fmin(low_y,x.y - c.w[b].ry)
                     }
                 }
+                if x.kind is .Text | .Inline && hung.lookup(p) is .Some(end) && right > end && in_lines(c,b,p) { right = end }
                 if back & 1 == 0 { c.t.boxes[p].scroll_w = fmax(c.t.boxes[p].scroll_w,right - bd.l) }
                 if back & 2 == 0 { c.t.boxes[p].scroll_h = fmax(c.t.boxes[p].scroll_h,bottom - bd.t) }
                 left[p] = fmax(left[p],bd.l - low_x)
