@@ -16,3 +16,14 @@ test "a computed gradient says the colour that currentcolor stands for" {
     assert computed_text(s,b,.None,"background-image") == "radial-gradient(circle, rgb(0, 255, 0) 1px, rgba(0, 0, 0, 0) 0px)"
     assert computed_text(s,b,.None,"border-image-source") == "linear-gradient(color(srgb 0 0.5 0.5), rgb(0, 255, 0))"
 }
+
+test "a computed gradient keeps a current colour that sRGB cannot hold" {
+    let d = dom.Document.new()
+    let a = d.create_element("div")
+    d.append(d.root, a)
+    d.set_attr(a, base.atom.STYLE, "color:color(display-p3 1 0 0); background-image:linear-gradient(currentcolor,white)")
+    let e = Engine.new(Media {})
+    let s = e.style_all(mut d)
+    assert computed_text(s,a,.None,"color") == "color(display-p3 1 0 0)"
+    assert computed_text(s,a,.None,"background-image") == "linear-gradient(color(display-p3 1 0 0), rgb(255, 255, 255))"
+}

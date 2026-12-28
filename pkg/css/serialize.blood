@@ -136,7 +136,10 @@ priv fn long_text(s: Styles, id: u32, prop_id: u16) -> str {
         if key(v) == kw.CURRENTCOLOR { return resolved_color_text(s, id, p, t.color) }
         // `currentcolor` in a gradient is inherited as such, but says its colour here.
         if p is prop.BACKGROUND_IMAGE | prop.MASK_IMAGE | prop.BORDER_IMAGE_SOURCE | prop.LIST_STYLE_IMAGE {
-            return val_text(painted(v, ColorCtx { dark: t.dark, cur: Paint { c: t.color } }))
+            // Bytes hold only sRGB: a wider colour is in the resolved value.
+            let cur = Paint { c: t.color }
+            if inherited(s, id, prop.COLOR) is .Some(Val.Wide(w)) { cur.wide = .Some(w) }
+            return val_text(painted(v, ColorCtx { dark: t.dark, cur }))
         }
         return val_text(v)
     }
