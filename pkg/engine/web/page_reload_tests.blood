@@ -102,3 +102,23 @@ test "a reload waits for late content unless the page takes over scrolling" {
         assert p.evaluate("scrollY")? == want
     }
 }
+
+test "a page that the history loads again goes back to where it was scrolled" {
+    for (mode, want) in [("auto", "1500"), ("manual", "0")] {
+        let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+        defer p.close()
+        let html = "<body style='margin:0'><div style='height:4000px'></div><script>onload=()=>{document.title=scrollY}</script>"
+        let _ = p.set_content(html, "https://events.test/reload")
+        p.wait(.Load, 2000)?
+        let _ = p.evaluate("history.scrollRestoration = '$mode'; scrollTo(0, 1500); location.href = '/reload?next'; 1")?
+        answer_reload(mut p, "<body style='margin:0'><div style='height:4000px'></div><script>onload=()=>{document.title='next '+scrollY}</script>")
+        p.wait(.Load, 2000)?
+        // The answer names the address without a query. Only the first entry has to match.
+        assert p.evaluate("document.title")? == "\"next 0\""
+        p.host.travel(0, -1)
+        p.make_journeys()
+        answer_reload(mut p, html)
+        p.wait(.Load, 2000)?
+        assert p.evaluate("scrollY + ' ' + document.title")? == "\"$want $want\""
+    }
+}
