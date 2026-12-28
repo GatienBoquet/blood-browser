@@ -428,3 +428,13 @@ test "insertText fits the remaining UTF-16 budget after replacing a selection" {
     assert p.evaluate("!z.validity.tooLong && z.checkValidity()")? == "true"
     assert p.evaluate("z.removeAttribute('maxlength');z.setAttribute('minlength','5');!z.validity.tooShort && z.checkValidity()")? == "true"
 }
+
+test "a key that doesn't exist is an error, not a key that does nothing" {
+    let p = input_page("<input id=x>")?
+    defer p.close()
+    let _ = p.evaluate("var seen=0;addEventListener('keydown',()=>seen++)")?
+    for key in ["a", "+", "é", "Enter", "F12", "Control+a", "Ctrl+Shift+Z", "Shift++", "Control+Enter"] { p.press(key)? }
+    assert p.evaluate("seen")? == "9"
+    for key in ["Return", "ENTER", "Zork", "F25", "", "Cmd+a", "Control+Zork"] { assert (try p.press(key)).is_err() }
+    assert p.evaluate("seen")? == "9"
+}

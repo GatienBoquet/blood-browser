@@ -1,6 +1,7 @@
 namespace web
 
 pub fn Page.press(mut p: Page, key: str) fails { LoadError } {
+    if !key_known(key) { fail LoadError { kind: .BadSelector, message: "not a key: $key" } }
     send_input(mut p, InputAction { kind: .Key, text: base.own(key) })?
 }
 pub fn Page.press_on(mut p: Page, selector: str, key: str) fails { LoadError } {
@@ -44,6 +45,25 @@ priv struct KeyStroke {
     meta: bool
     location: u32 = 0
     repeat: bool = false
+}
+
+/// Whether `s` is a character or the name of a key, with the modifiers held in front: "a", "Enter", "Control+Shift+K".
+priv fn key_known(s: str) -> bool {
+    let name = s.split("+")
+    let key = if s.ends_with("+") { "+" } else { name[name.len()-1].clone() }
+    if s.len() > key.len() {
+        for part in s[..s.len()-key.len()-1].split("+") { if !(part is "Shift" | "Control" | "Ctrl" | "Alt" | "Meta") { return false } }
+    }
+    let count: u64 = 0
+    for _ in key.chars() { count += 1 }
+    if count == 1 { return true }
+    if key.starts_with("F") {
+        let n = std.num.parse_u64(key[1..]) ?? 0
+        return n >= 1 && n <= 24
+    }
+    key is "Enter" | "Tab" | "Space" | "Backspace" | "Delete" | "Escape" | "Esc" | "Insert" | "Home" | "End" | "PageUp" | "PageDown"
+        | "ArrowLeft" | "ArrowUp" | "ArrowRight" | "ArrowDown" | "Shift" | "Control" | "Alt" | "AltGraph" | "Meta" | "CapsLock" | "NumLock"
+        | "ScrollLock" | "ContextMenu" | "Pause" | "PrintScreen" | "Clear" | "Help" | "Cancel"
 }
 
 priv fn key_info(s: str) -> KeyStroke {
