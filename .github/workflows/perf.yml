@@ -26,6 +26,16 @@ jobs:
       - run: node tests/smoke/smoke.mjs built/bin/blood-browser --js
       - if: always()
         run: node tests/cdp/run.mjs --browser built/bin/blood-browser --jobs 3 2>&1 | tail -60
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy: { fail-fast: false, matrix: { ref: ['', script-cache-366] } }
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ matrix.ref && format('perf/{0}', matrix.ref) || github.ref }}" }
+      - run: packaging/ci/provision-compiler-memory.sh
+      - run: sudo apt-get update -qq; sudo apt-get install -y -qq clang lld > /dev/null; ./install.sh toolchain
+      - run: PATH="$HOME/.blood/bin:$PATH" blood check
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
