@@ -40,6 +40,36 @@ test "IndexedDB compound paths, renames, record options and unique indexes" {
     assert win_eval(mut rt, "duplicate && good")? == js.TRUE
 }
 
+test "a unique index over duplicate values aborts the upgrade" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    rt.host.doc.url = "https://idb.test/"
+    install_bindings(mut rt,false)
+    let _ = win_eval(mut rt,"""
+        var log=[],again;
+        var first=indexedDB.open('db',1);
+        first.onupgradeneeded=()=>{const s=first.result.createObjectStore('s');s.add({a:1},1);s.add({a:1},2)};
+        first.onsuccess=()=>{
+          first.result.close();
+          const next=indexedDB.open('db',2);
+          next.onupgradeneeded=()=>{
+            const t=next.transaction;
+            t.onerror=()=>log.push('error');t.onabort=()=>log.push(t.error.name);
+            t.objectStore('s').createIndex('a','a',{unique:true});
+          };
+          next.onsuccess=()=>log.push('opened');
+          next.onerror=()=>{
+            log.push(next.error.name);
+            const last=indexedDB.open('db',3);
+            last.onupgradeneeded=()=>{const s=last.transaction.objectStore('s');again=last.result.version+':'+s.indexNames.length;s.delete(2);s.createIndex('a','a',{unique:true})};
+            last.onsuccess=()=>log.push('opened '+last.result.version);
+          };
+        }
+        """)?
+    rt.run_jobs()?
+    assert win_eval(mut rt,"log.join()==='ConstraintError,AbortError,opened 3' && again==='3:0'")? == js.TRUE
+}
+
 test "IndexedDB multiEntry deduplicates per row and continuePrimaryKey seeks a duplicate" {
     let rt = js.Runtime.new()?
     defer rt.close()

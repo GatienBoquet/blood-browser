@@ -6,6 +6,8 @@ namespace web
 priv enum IdbWork {
     Put { data:js.Value, key:js.Value, add:bool }
     Read { range:IDBKeyRange, kind:IdbRead, count:Option<u32>, direction:str }
+    /// Check the records that a new unique index covers.
+    Unique { path:TextOrTextList, multi:bool }
     Erase(IDBKeyRange)
     Clear
 }
@@ -73,6 +75,16 @@ priv fn execute_idb(mut rt:js.Runtime, t:u32, req:js.Value, move action:IdbWork)
         .Read { range,kind,count,direction } => {
             let source = rt.host.slots.idb_request.at[i].source
             apply_read(mut rt,db,s,req,source,range,kind,count,direction)?
+        }
+        .Unique { path,multi } => {
+            let seen: Set<str> = Set.new()
+            for row in 0..rt.host.slots.idb_database.at[db].stores[s].rows.len() {
+                let value = rt.host.slots.idb_database.at[db].stores[s].rows[row].value
+                for pair in index_keys(mut rt,value,path,multi)? {
+                    if !seen.insert(std.enc.hex_str(pair.1)) { fail win_error(mut rt,"ConstraintError","Duplicate index key") }
+                }
+            }
+            js.UNDEFINED
         }
         .Erase(range) => {
             rt.host.slots.idb_database.at[db].stores[s].rows.retain { row => !idb_contains(range,row.bytes) }
