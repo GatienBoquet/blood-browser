@@ -31,3 +31,17 @@ test "font names are written back as Chrome does" {
     }
     assert computed_text(e.style_all(mut d),x,.None,"font-size") == "16px"
 }
+
+test "size keywords in the fixed-width default font" {
+    for quirks in [false,true] {
+        let d = dom.Document.new()
+        d.quirks = if quirks { .Yes } else { .No }
+        let x = d.create_element("p")
+        d.append(d.root,x)
+        let e = Engine.new(Media {})
+        for (word,want,old) in [("xx-small","9px","9px"),("x-small","10px","9px"),("small","12px","10px"),("medium","13px","13px"),("large","16px","16px"),("xx-large","26px","26px"),("xxx-large","39px","40px"),("math","13px","13px")] {
+            d.set_attr(x,base.atom.STYLE,"font-family:monospace;font-size:$word")
+            assert computed_text(e.style_all(mut d),x,.None,"font-size") == (if quirks { old } else { want })
+        }
+    }
+}
