@@ -176,6 +176,8 @@ pub struct Document {
     /// Atoms that a `name` or `id` attribute has had. A name that isn't here belongs to no element, which spares the
     /// walk for every `form.addEventListener`.
     pub names: Set<u32> = Set.new()
+    /// Inputs whose `indeterminate` a script turned on.
+    pub mixed: Set<u32> = Set.new()
     /// Shadow roots made so far: with none, nobody has to look for slots.
     pub shadows: u32 = 0
     /// Elements whose `style` attribute a policy keeps from counting.

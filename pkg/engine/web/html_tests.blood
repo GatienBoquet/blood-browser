@@ -551,3 +551,15 @@ test "table part replacement reports removal and insertion in order" {
         })()
         """)? == "true"
 }
+
+test "HTML: :indeterminate matches a check box that a script set so" {
+    let p = input_page("<style>input:indeterminate+p{color:red}</style><input type=checkbox><p>x</p><input type=text>")?
+    defer p.close()
+    assert p.evaluate("""
+        var [c,t]=document.querySelectorAll('input'),color=()=>getComputedStyle(document.querySelector('p')).color,seen=[];
+        const look=()=>seen.push(c.matches(':indeterminate')+color());
+        look();c.indeterminate=t.indeterminate=true;look();
+        seen.push(t.matches(':indeterminate'),c.cloneNode().matches(':indeterminate'));
+        c.click();look();seen.join(' ')
+        """)? == "\"falsergb(0, 0, 0) truergb(255, 0, 0) false true falsergb(0, 0, 0)\""
+}
