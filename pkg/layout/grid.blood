@@ -242,10 +242,8 @@ priv fn named_span(names:Vec<Vec<base.Atom>>,at:u32,name:base.Atom,nth:u32,backw
 priv fn placement(c:Ctx,id:u32,pair:(css.GridLine,css.GridLine),n:u32,col:bool,names:Vec<Vec<base.Atom>>) -> (u32,u32) {
     let a = line_number(c,id,names,pair.0,n,col,false)
     let z = line_number(c,id,names,pair.1,n,col,true)
-    if !names.is_empty() {
-        if a == NONE && pair.0 is .Named { .. } { a = sub_line(names,pair.0,n) }
-        if z == NONE && pair.1 is .Named { .. } { z = sub_line(names,pair.1,n) }
-    }
+    if a == NONE && pair.0 is .Named { .. } { a = sub_line(names,pair.0,n) }
+    if z == NONE && pair.1 is .Named { .. } { z = sub_line(names,pair.1,n) }
     if a != NONE && a > 2 * TRACK_LIMIT && z == NONE { return (a,1) }
     if a != NONE && a > 2 * TRACK_LIMIT { a = 0 }
     if z != NONE && z > 2 * TRACK_LIMIT { z = 0 }
@@ -438,15 +436,13 @@ priv fn grid(mut c:Ctx,b:u32,w:f32,h:f32) -> Grid {
             a.row = translate_line(a.row,leading_y)
         }
     }
-    if id != NONE {
-        if !c.grids[id].columns.subgrid && leading_x > 0 {
-            prepend_implicit(mut g.x,leading_x)
-            leading_x = 0
-        }
-        if !c.grids[id].rows.subgrid && leading_y > 0 {
-            prepend_implicit(mut g.y,leading_y)
-            leading_y = 0
-        }
+    if leading_x > 0 && (id == NONE || !c.grids[id].columns.subgrid) {
+        prepend_implicit(mut g.x,leading_x)
+        leading_x = 0
+    }
+    if leading_y > 0 && (id == NONE || !c.grids[id].rows.subgrid) {
+        prepend_implicit(mut g.y,leading_y)
+        leading_y = 0
     }
     place_cells(mut g,id != NONE && c.grids[id].flow_column,id != NONE && c.grids[id].dense)
     let cols:u32 = 0
