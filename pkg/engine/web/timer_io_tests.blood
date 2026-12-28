@@ -21,3 +21,17 @@ test "polling for the body cannot starve the script blocking the parser" {
     assert p.host.view.scripts.blocking == NO_SLOT
     assert p.host.doc.find(dom.PAGE, base.atom.BODY).is_some()
 }
+
+test "a timer whose delay does not fit in a long fires at once" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
+    defer p.close()
+    let _ = p.set_content("<p>hi", "https://a.test/p")
+    let _ = p.evaluate("""
+        var fired = [], late = 0;
+        for (const delay of [Infinity, -Infinity, 2 ** 31, 2 ** 32 + 1, NaN, -5]) setTimeout(() => fired.push(String(delay)), delay);
+        const id = setInterval(() => { clearInterval(id); fired.push('interval') }, Infinity);
+        setTimeout(() => late++, 2 ** 31 - 1)
+        """)?
+    p.wait_for_function("fired.length === 7", 500)?
+    assert p.evaluate("late")? == "0"
+}
