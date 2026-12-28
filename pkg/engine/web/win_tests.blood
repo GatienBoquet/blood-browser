@@ -273,3 +273,16 @@ test "permission overrides prefer exact origins and update existing status objec
     // As headless Chrome without an override.
     assert win_eval(mut rt, "grant.state==='prompt'")? == js.TRUE
 }
+
+test "a document has its named forms, images and embeds as properties" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { visuals: false, scripts: true })
+    defer p.close()
+    let _ = p.set_content("<form name=login><input name=user value=me></form><form name=two></form><form name=two></form><img name=pic><img name=named id=both><img id=only><object id=obj></object><p id=para></p><a name=link></a><form name=querySelector></form>", "https://example.test/")
+    let _ = p.evaluate("var d=document,f=d.forms[0],read=()=>d.login,is=(...x)=>x.map(Number).join('')")?
+    assert p.evaluate("is(read()===f,d.login.user.value==='me','login' in d,d['pic']===d.images[0],d.two.length===2,d.both===d.images[1],d.named===d.images[1],d.obj.id==='obj')")? == "\"11111111\""
+    assert p.evaluate("is('only' in d,'para' in d,'link' in d,'nothing' in d,d.implementation.createHTMLDocument('').two!==undefined)")? == "\"00000\""
+    // What a document has anyway stays, and so does what the page puts there.
+    assert p.evaluate("typeof d.querySelector")? == "\"function\""
+    assert p.evaluate("f.name='signin';is(read()===undefined,d.signin===f,(d.signin=5,d.signin===5))")? == "\"111\""
+    assert p.evaluate("f.name='login';let was=read();f.remove();is(was===f,read()===undefined)")? == "\"11\""
+}
