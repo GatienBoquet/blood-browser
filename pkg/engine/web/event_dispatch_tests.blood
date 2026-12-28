@@ -355,6 +355,15 @@ test "events: error previews preserve data messages without invoking getters" {
     ""","true")?
 }
 
+test "events: the message of an uncaught object is its text" {
+    verify_events("""
+    let log=[];
+    onerror=msg=>{log.push(msg);return true};
+    for(const v of [new DOMException('q','AbortError'),{a:1},[1,2],{toString(){return 'mine'}},'s',null]) reportError(v);
+    log.join('|')==='Uncaught AbortError: q|Uncaught [object Object]|Uncaught 1,2|Uncaught mine|Uncaught s|Uncaught null'
+    ""","true")?
+}
+
 test "events: what is around the target hears one whose related target is there too" {
     let p = input_page("<div id=g tabindex=0><div id=s tabindex=0><input id=h></div></div>")?
     defer p.close()
