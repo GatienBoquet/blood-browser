@@ -27,3 +27,24 @@ test "a blending child sees the nearest stacking context, skipping positioned au
     assert pixel(bm,4,65) == rgb(255,0,255)
     assert pixel(bm,4,85) == rgb(255,0,0)
 }
+
+test "a blending element does not see what is behind a page without a background" {
+    for (page,want) in [("",rgb(255,255,0)),("background:white",rgb(0,0,255)),("background:rgba(255,255,255,0)",rgb(255,255,0)),("background:red",rgb(0,255,0))] {
+        let d = dom.Document.new()
+        let root = d.create_element("html")
+        let body = d.create_element("body")
+        let child = d.create_element("div")
+        d.append(d.root,root)
+        d.append(root,body)
+        d.append(body,child)
+        d.set_attr(body,base.atom.STYLE,"margin:0;$page")
+        d.set_attr(child,base.atom.STYLE,"width:20px;height:20px;background:#ff0;mix-blend-mode:difference")
+        let e = css.Engine.new(css.Media {})
+        let st = e.style_all(mut d)
+        let db = fonts.FontDb.new()
+        let tree = layout.run(d,st,mut db,Map.new(),layout.Options { viewport:base.Size { w:40.0,h:40.0 } })
+        let bm = render(tree,d,st,mut db,Images.new(),Options { clip:rect(0.0,0.0,40.0,40.0) })
+        assert pixel(bm,5,5) == want
+        assert pixel(bm,30,30) == (if page == "background:red" { rgb(255,0,0) } else { base.WHITE })
+    }
+}
