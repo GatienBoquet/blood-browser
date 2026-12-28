@@ -1,0 +1,35 @@
+name: Perf
+on: { push: { branches: ['perf/run-cdp-1'] } }
+permissions: { contents: read }
+concurrency: { group: 'run-cdp-1', cancel-in-progress: true }
+jobs:
+  test:
+    name: ${{ matrix.ref }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { ref: 'perf/t-cdp-1-refresh-header', base: 'ef2765964967ce34745582acf925c500c9da57cf', files: 'pkg/engine/web/passive_navigation_tests.blood pkg/engine/web/loader_tests.blood' }
+          - { ref: 'perf/t-cdp-1-history-scroll', base: 'ef2765964967ce34745582acf925c500c9da57cf', files: 'pkg/engine/web/page_reload_tests.blood pkg/engine/web/win_journal_tests.blood' }
+          - { ref: 'perf/t-cdp-1-download-names', base: 'ef2765964967ce34745582acf925c500c9da57cf', files: 'pkg/app/cdp_download_tests.blood' }
+          - { ref: 'perf/t-cdp-1-contextmenu-pointer-event', base: 'ef2765964967ce34745582acf925c500c9da57cf', files: 'pkg/engine/web/input_mouse_tests.blood pkg/engine/web/input_event_tests.blood pkg/engine/web/control_pointer_tests.blood' }
+          - { ref: 'perf/t-cdp-1-xhr-response-xml', base: 'ef2765964967ce34745582acf925c500c9da57cf', files: 'pkg/engine/web/fetch_api_tests.blood' }
+          - { ref: 'perf/t-cdp-1-image-button-place', base: 'ef2765964967ce34745582acf925c500c9da57cf', files: 'pkg/engine/web/input_controls_tests.blood pkg/engine/web/html_tests.blood pkg/engine/web/input_mouse_tests.blood' }
+          - { ref: 'perf/t-cdp-1-form-encoding', base: 'ef2765964967ce34745582acf925c500c9da57cf', files: 'pkg/engine/web/html_tests.blood pkg/engine/web/fetch_api_tests.blood pkg/engine/web/url_legacy_tests.blood' }
+          - { ref: 'perf/t-cdp-1-webdriver-color', base: 'ef2765964967ce34745582acf925c500c9da57cf', files: 'pkg/app/webdriver_tests.blood' }
+
+    env: { BLOOD_TEST_COHORT: 1, BLOOD_TEST_VM: 1 }
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ matrix.ref }}", fetch-depth: 0 }
+      - run: packaging/ci/provision-compiler-memory.sh > /dev/null; sudo apt-get update -qq; sudo apt-get install -y -qq clang lld fonts-liberation > /dev/null; ./install.sh toolchain > /dev/null
+      - name: GREEN
+        run: export PATH="$HOME/.blood/bin:$PATH"; blood test ${{ matrix.files }} --no-color 2>&1 | sed 's/^/GREEN /'; exit ${PIPESTATUS[0]}
+      - name: RED
+        if: always()
+        run: |
+          export PATH="$HOME/.blood/bin:$PATH"
+          git diff --name-only --diff-filter=MD ${{ matrix.base }} HEAD -- pkg | grep -v '_tests\.blood$' | xargs -r git checkout ${{ matrix.base }} --
+          blood test ${{ matrix.files }} --no-color 2>&1 | sed 's/^/RED /' || true
