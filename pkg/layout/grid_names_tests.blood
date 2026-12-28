@@ -1,0 +1,32 @@
+namespace layout
+
+test "a name that no line has stands for the implicit lines, also in a grid without a template" {
+    let d = dom.Document.new()
+    let h = d.create_element("html")
+    let box = d.create_element("div")
+    let a = d.create_element("p")
+    let b = d.create_element("p")
+    d.append(d.root,h)
+    d.append(h,box)
+    d.append(box,a)
+    d.append(box,b)
+    let db = fonts.FontDb.new()
+    let e = css.Engine.new(css.Media {})
+    // Chrome's places of the first item and of the second.
+    let cases:Vec<(str,str,str,(f32,f32,f32),(f32,f32,f32))> = [
+        ("","grid-area:x","grid-area:x",(200.0,0.0,200.0),(200.0,0.0,200.0)), ("","grid-column:x","",(200.0,0.0,200.0),(0.0,5.0,200.0))
+        ("","grid-row:x","",(0.0,9.0,400.0),(0.0,0.0,400.0)), ("","grid-column:x/y","grid-row:1",(200.0,0.0,200.0),(0.0,0.0,200.0))
+        ("grid-template-areas:'a b'","grid-area:b","grid-area:a",(200.0,0.0,200.0),(0.0,0.0,200.0))
+    ]
+    for c in cases {
+        d.set_attr(box,base.atom.STYLE,"display:grid;width:400px;${c.0}")
+        d.set_attr(a,base.atom.STYLE,"margin:0;height:5px;${c.1}")
+        d.set_attr(b,base.atom.STYLE,"margin:0;height:9px;${c.2}")
+        let s = e.style_all(mut d)
+        let t = run(d,s,mut db,Map.new(),Options { viewport:base.Size { w:400.0,h:300.0 } })
+        let p = rect(t,a.ix)
+        let q = rect(t,b.ix)
+        assert (p.x,p.y,p.w) == c.3
+        assert (q.x,q.y,q.w) == c.4
+    }
+}
