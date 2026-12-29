@@ -172,7 +172,9 @@ test "WebDriver sets the value of a color input, which has no keys, and types in
         let sent = std.json.object()
         sent.push("text", .Str(base.own(v.1)))
         let at = NodeAt { doc: p.top, node }
+        let _ = p.evaluate("globalThis.keys = 0; for (let k of ['keydown', 'keypress', 'keyup']) document.addEventListener(k, () => keys++, true)")?
         assert (try element_input(mut c, mut p, at, "value", std.json.ObjectBuilder.finish(move sent))).is_ok()
+        assert p.evaluate("keys > 0")? == (if v.0 == "color" { "false" } else { "true" })
         assert p.evaluate("document.querySelector('input').value")? == "\"${v.2}\""
     }
 }
