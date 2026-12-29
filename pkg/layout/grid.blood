@@ -377,8 +377,15 @@ priv fn translate_line(line:u32,leading:u32) -> u32 {
     std.num.min(pos,TRACK_LIMIT - 1)
 }
 
-priv fn prepend_implicit(mut v:Vec<Track>,n:u32) {
-    let new:Vec<Track> = Vec.filled(n.to_u64(),Track {})
+priv fn prepend_implicit(c:Ctx,id:u32,mut v:Vec<Track>,n:u32,col:bool,whole:f32) {
+    let new:Vec<Track> = []
+    let count:u64 = 0
+    if id != NONE {
+        let g = c.grids[id]
+        count = if col { g.auto_columns.len() } else { g.auto_rows.len() }
+    }
+    let offset = if count > 0 { (count - n.to_u64() % count) % count } else { 0 }
+    implicit(c,id,mut new,n,col,whole,offset)
     new.append_move(std.mem.take(mut v))
     new.truncate(TRACK_LIMIT.to_u64())
     v = move new
@@ -449,11 +456,11 @@ priv fn grid(mut c:Ctx,b:u32,w:f32,h:f32) -> Grid {
         }
     }
     if leading_x > 0 && (id == NONE || !c.grids[id].columns.subgrid) {
-        prepend_implicit(mut g.x,leading_x)
+        prepend_implicit(c,id,mut g.x,leading_x,true,if vertical { h } else { w })
         leading_x = 0
     }
     if leading_y > 0 && (id == NONE || !c.grids[id].rows.subgrid) {
-        prepend_implicit(mut g.y,leading_y)
+        prepend_implicit(c,id,mut g.y,leading_y,false,if vertical { w } else { h })
         leading_y = 0
     }
     place_cells(mut g,id != NONE && c.grids[id].flow_column,id != NONE && c.grids[id].dense)
@@ -462,6 +469,12 @@ priv fn grid(mut c:Ctx,b:u32,w:f32,h:f32) -> Grid {
     let clipped_x = id != NONE && c.grids[id].columns.subgrid && !g.xnames.is_empty() && !g.x.is_empty()
     let clipped_y = id != NONE && c.grids[id].rows.subgrid && !g.ynames.is_empty() && !g.y.is_empty()
     for a in mut g.cells {
+        if clipped_x && a.col < leading_x {
+            a.cols -= std.num.min(a.cols - 1,leading_x - a.col)
+        }
+        if clipped_y && a.row < leading_y {
+            a.rows -= std.num.min(a.rows - 1,leading_y - a.row)
+        }
         a.col = if a.col > leading_x { a.col - leading_x } else { 0 }
         a.row = if a.row > leading_y { a.row - leading_y } else { 0 }
         if clipped_x {
