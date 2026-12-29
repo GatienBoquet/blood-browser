@@ -9,7 +9,9 @@ pub fn Page.select_option(mut p: Page, selector: str, value: str) fails { LoadEr
 pub fn Page.select_at(mut p: Page, x: f32, y: f32, value: str) fails { LoadError } {
     let node = input_coordinate(mut p, x, y)?
     // A row of a list box stands for the list.
-    while html_tag(p.host.doc, node) is "option" | "optgroup" { node = p.host.doc.at(node).parent }
+    if html_tag(p.host.doc, node) is "option" | "optgroup" {
+        while node.is_some() && html_tag(p.host.doc, node) is "option" | "optgroup" | "div" { node = p.host.doc.at(node).parent }
+    }
     send_input(mut p, InputAction { kind: .Select, node, text: base.own(value) })?
 }
 

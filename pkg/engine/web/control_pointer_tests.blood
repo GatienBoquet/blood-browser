@@ -119,6 +119,22 @@ test "pointer: every list box has its own start for Shift, and a cancelled press
     assert p.evaluate("[...document.querySelector('#y').selectedOptions].map(o=>o.text).join('')")? == "\"5\""
 }
 
+test "pointer: CSS-hidden options and groups leave the first row for the visible option" {
+    let p = input_page("<select id=x size=4 style='width:100px;height:100px;padding:0;border:0;font-size:20px'><option style='display:none'>hidden</option><optgroup style='display:none'><option>child</option></optgroup><option id=v value=visible>visible</option></select>")?
+    defer p.close()
+    assert p.evaluate("document.elementFromPoint(40,22).id")? == "\"v\""
+    p.click_at(40.0,22.0)?
+    assert p.evaluate("document.querySelector('#x').value")? == "\"visible\""
+}
+
+test "pointer: select_at reaches the list through a div around the hit option" {
+    let p = input_page("<select id=x size=4 style='width:100px;height:100px;padding:0;border:0'><option id=a value=1>one</option><option value=2>two</option></select>")?
+    defer p.close()
+    assert p.evaluate("var box=document.querySelector('#x'),first=document.querySelector('#a'),wrapper=document.createElement('div');box.insertBefore(wrapper,first);wrapper.appendChild(first);box.selectedIndex=-1;document.elementFromPoint(40,18).id")? == "\"a\""
+    p.select_at(40.0,18.0,"2")?
+    assert p.evaluate("box.value")? == "\"2\""
+}
+
 test "pointer: the rows of a zoomed list box are as tall as they are painted" {
     let p = input_page("<select id=x size=4 style='padding:0;border:0;height:100px;font-size:20px;zoom:2'><option id=a>one<option id=b>two<option id=c>three</select>")?
     defer p.close()
