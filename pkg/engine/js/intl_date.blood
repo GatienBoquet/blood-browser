@@ -105,7 +105,10 @@ priv fn ic_date_pattern(mut c: IC, mut fields: IC, hc: str, ds: str, ts: str, da
             date = ic_calendar_patterns(c.id).split("|")[mask].clone()
             let m: u64 = match month { "long" => 2,"short" => 1,"narrow" => 3,_ => 0 }
             if data[105+m] != "" { glue = data[105+m].clone() }
-            if mask%54 == 0 && fields.data.contains("hour") {
+            // The joiners are for these times only. Others keep the one of a date.
+            let plain = !fields.data.contains("timeZoneName") && !fields.data.contains("fractionalSecondDigits") &&
+                (fields.data.contains("minute") || !fields.data.contains("second"))
+            if mask%54 == 0 && fields.data.contains("hour") && plain {
                 let k: u64 = (if h12 { 112 } else { 109 })+(if fields.data.contains("second") { 2 } else if fields.data.contains("minute") { 1 } else { 0 })
                 if data[k] != "" { glue = data[k].clone() }
             }
