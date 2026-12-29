@@ -481,7 +481,7 @@ priv fn compute(mut st: Styles, mut atoms: base.Atoms, move data: Resolved, engi
                     if fixed_default(t) { std.mem.swap(mut t.size,mut data.alternate_size) }
                 } else if units.em > 0.0 && (raw is .Dim { u: .Pct, .. } | .Dim { u: .Em, .. } || key(v) == kw.SMALLER || key(v) == kw.LARGER) {
                     data.alternate_size = std.num.clamp(data.alternate_size * (t.size / units.em.to_f32()),0.0,100000.0)
-                } else { data.alternate_size = t.size }
+                } else if key(v) != kw.MATH { data.alternate_size = t.size }
             }
             units.em = t.size.to_f64()
             if root { units.rem = units.em }

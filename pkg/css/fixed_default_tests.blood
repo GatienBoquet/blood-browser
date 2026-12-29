@@ -45,3 +45,27 @@ test "size keywords in the fixed-width default font" {
         }
     }
 }
+
+test "non-formula math preserves inherited alternate sizes across a monospace switch" {
+    for (size,normal,fixed,normal_text,fixed_text) in [("20px",20.0f32,20.0f32,"20px","20px"),("medium",16.0f32,13.0f32,"16px","13px")] {
+        let d = dom.Document.new()
+        d.quirks = .No
+        let p = d.create_element("div")
+        d.append(d.root,p)
+        d.set_attr(p,base.atom.STYLE,"font-family:serif;font-size:$size")
+        let child = d.create_element("span")
+        d.append(p,child)
+        d.set_attr(child,base.atom.STYLE,"font-size:math")
+        let grandchild = d.create_element("span")
+        d.append(child,grandchild)
+        d.set_attr(grandchild,base.atom.STYLE,"font-family:monospace")
+        let e = Engine.new(Media {})
+        let s = e.style_all(mut d)
+        assert s.texts[s.pool[s.of_node[p.ix]].text].size == normal
+        assert computed_text(s,p,.None,"font-size") == normal_text
+        assert s.texts[s.pool[s.of_node[child.ix]].text].size == normal
+        assert computed_text(s,child,.None,"font-size") == normal_text
+        assert s.texts[s.pool[s.of_node[grandchild.ix]].text].size == fixed
+        assert computed_text(s,grandchild,.None,"font-size") == fixed_text
+    }
+}
