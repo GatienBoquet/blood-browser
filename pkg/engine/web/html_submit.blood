@@ -249,7 +249,12 @@ priv fn submit_form(mut rt: js.Runtime, form: base.NodeId, button: base.NodeId, 
         return
     }
     if nav_object(rt).is_some() {
-        let form_data = if method == "post" { let h = FormData_new(mut rt, form, button) catch { js.Throw { .. } => return }; wrap_form_data(mut rt, h) } else { js.NULL }
+        let form_data = if method == "post" {
+            // Snapshot the submitted entries; a second construction would redispatch formdata.
+            let data = rt.host.slots.form_data.at[entries.ix].clone()
+            let h = add_form_data(mut rt, move data)
+            wrap_form_data(mut rt, h)
+        } else { js.NULL }
         let ask = NavAsk { kind: if req.url == rt.host.doc.url || !rt.host.view.load_over { .Replace } else { .Push }, url: req.url.clone(), user: validate, source: if button.is_some() { button } else { form }, form: form_data }
         if !(navigate_turn(mut rt, ask) ?? false) { return }
     }

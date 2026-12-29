@@ -575,3 +575,29 @@ test "HTML: a multipart name is escaped in its encoding, and a plain text form i
     rt.heap_limit = limit
     assert refused && sent
 }
+
+test "HTML: POST navigation preserves the submitted legacy charset and formdata edits" {
+    let rt = js.Runtime.new()?
+    defer rt.close()
+    html_fixture(mut rt, "<form id=f method=post action='/go' enctype=text/plain accept-charset=windows-1251><input type=hidden name=_charset_></form>")
+    check_html(mut rt, """
+        (() => {
+            let calls = 0;
+            let seen = null;
+            navigation.addEventListener('navigate', e => {
+                seen = e.formData;
+            });
+            f.addEventListener('formdata', e => {
+                calls++;
+                e.formData.append('edit', String(calls));
+            });
+            f.submit();
+            return seen !== null && calls === 1 &&
+                seen.get('_charset_') === 'windows-1251' &&
+                seen.get('edit') === '1';
+        })()
+        """)?
+    let .Some(r) = rt.host.html_api.navigation else { fail rt.type_error("missing POST") }
+    assert std.text.from_utf8(r.body)? == "_charset_=windows-1251\r\nedit=1\r\n"
+    check_html(mut rt, "new FormData(f).get('_charset_') === 'UTF-8'")?
+}
