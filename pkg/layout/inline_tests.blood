@@ -480,3 +480,25 @@ test "spaces that hang at the end of a pre-wrap line are nothing to scroll to" {
         }
     }
 }
+
+test "hanging spaces are nothing to scroll to in a nested box, with padding, or in a span of their own" {
+    let d = dom.Document.new()
+    let h = d.create_element("html")
+    let outer = d.create_element("div")
+    let span = d.create_element("span")
+    d.append(d.root,h)
+    d.append(h,outer)
+    d.append(outer,span)
+    let text = d.create_text("ab          ")
+    d.append(span,text)
+    let db = fonts.FontDb.new()
+    let e = css.Engine.new(css.Media {})
+    for (block,inner,wide) in [("white-space:pre-wrap","",false),("white-space:pre-wrap;padding:7px","",false),("","white-space:pre-wrap",false),("padding:7px","white-space:pre-wrap",false),("white-space:pre","",true),("white-space:pre-wrap;width:4px","",true)] {
+        d.set_attr(outer,base.atom.STYLE,"width:60px;overflow:auto;$block")
+        d.set_attr(span,base.atom.STYLE,inner)
+        let s = e.style_all(mut d)
+        let t = run(d,s,mut db,Map.new(),Options { viewport:base.Size { w:400.0,h:300.0 } })
+        let x = t.boxes[t.of_node[outer.ix]]
+        assert (x.scroll_w > x.client_width()) == wide
+    }
+}

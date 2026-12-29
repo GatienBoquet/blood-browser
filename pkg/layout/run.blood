@@ -411,11 +411,13 @@ priv fn padded_extent(mut c:Ctx,b:u32) -> base.Point {
     let pad = c.t.boxes[b].padding
     let end_x:f32 = 0.0
     let end_y:f32 = 0.0
+    // Spaces that hang at the end of a line are nothing to scroll to.
+    let content_end = if !c.tx(b).rtl && c.tx(b).mode is .HorizontalTb { c.left_edge(b) + c.t.boxes[b].w - c.bp_x(b) } else { std.f32.INFINITY }
     let low_x = c.t.boxes[b].w - bd.r
     let low_y = c.t.boxes[b].h - bd.b
     for i in c.t.boxes[b].lines_from..c.t.boxes[b].lines_to {
         let line = c.t.lines[i]
-        end_x = fmax(end_x,line.x + line.w)
+        end_x = fmax(end_x,fmin(line.x + line.w,fmax(line.x + line.w - line.hang,content_end)))
         end_y = fmax(end_y,line.y + line.h)
         low_x = fmin(low_x,line.x)
         low_y = fmin(low_y,line.y)
@@ -437,7 +439,7 @@ priv fn padded_extent(mut c:Ctx,b:u32) -> base.Point {
     base.Point { x:fmax(0.0,bd.l + pad.l - low_x),y:fmax(0.0,bd.t + pad.t - low_y) }
 }
 
-/// Where the text of a `pre-wrap` block ends for scrolling, relative to its border box, when spaces at the end
+/// Where the text of a block ends for scrolling, relative to its border box, when spaces at the end
 /// of a line hang: at the content edge, or further where something else doesn't fit.
 priv fn hanging_end(c: Ctx, b: u32) -> Option<f32> {
     let x = c.t.boxes[b]
@@ -478,7 +480,7 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
         c.t.boxes[b].scroll_w = fmax(0.0,c.t.boxes[b].w - bd.l - bd.r)
         c.t.boxes[b].scroll_h = fmax(0.0,c.t.boxes[b].h - bd.t - bd.b)
         if !(c.t.boxes[b].kind is .Text | .Inline) { c.t.boxes[b].scroll_back = runs_back(c,b) }
-        if c.t.boxes[b].lines_to > c.t.boxes[b].lines_from && c.tx(b).ws is .PreWrap && !c.tx(b).rtl && c.tx(b).mode is .HorizontalTb {
+        if c.t.boxes[b].lines_to > c.t.boxes[b].lines_from && !c.tx(b).rtl && c.tx(b).mode is .HorizontalTb {
             if hanging_end(c,b) is .Some(end) { hung.insert(b,end) }
         }
         if b != 0 && !c.has(b,W_VIEWPORT_OVERFLOW) &&
