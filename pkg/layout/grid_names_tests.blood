@@ -33,3 +33,31 @@ test "a name that no line has stands for the implicit lines, also in a grid with
         assert (q.x,q.y,q.w) == c.4
     }
 }
+
+test "negative named endpoints preserve leading tracks on both grid axes" {
+    let d = dom.Document.new()
+    let h = d.create_element("html")
+    let box = d.create_element("div")
+    let a = d.create_element("p")
+    let b = d.create_element("p")
+    let c = d.create_element("p")
+    d.append(d.root,h)
+    d.append(h,box)
+    d.append(box,a)
+    d.append(box,b)
+    d.append(box,c)
+    let db = fonts.FontDb.new()
+    let e = css.Engine.new(css.Media {})
+    d.set_attr(box,base.atom.STYLE,"display:grid;width:300px")
+    d.set_attr(a,base.atom.STYLE,"margin:0;height:5px;grid-column-end:x -1;grid-row-end:x -1")
+    d.set_attr(b,base.atom.STYLE,"margin:0;height:7px;grid-column:x -1 / 1;grid-row:x -1 / 1")
+    d.set_attr(c,base.atom.STYLE,"margin:0;height:9px;grid-column:1;grid-row:1")
+    let s = e.style_all(mut d)
+    let t = run(d,s,mut db,Map.new(),Options { viewport:base.Size { w:400.0,h:300.0 } })
+    let p = rect(t,a.ix)
+    let q = rect(t,b.ix)
+    let r = rect(t,c.ix)
+    assert (p.x,p.y,p.w) == (0.0,0.0,100.0)
+    assert (q.x,q.y,q.w) == (100.0,5.0,100.0)
+    assert (r.x,r.y,r.w) == (200.0,12.0,100.0)
+}
