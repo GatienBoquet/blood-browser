@@ -51,9 +51,14 @@ priv fn note_spot(mut rt: js.Runtime, h: Handle, n: base.NodeId) {
     let x = 0i32
     let y = 0i32
     if field_or(mut rt, h, "pointerId", js.Value.int(0)) != js.Value.int(-1) {
-        let from = padding_corner(mut rt, n)
-        x = (MouseEvent_page_x(mut rt, h) - from.x.to_f64()).to_i32()
-        y = (MouseEvent_page_y(mut rt, h) - from.y.to_f64()).to_i32()
+        let b = fresh_box(mut rt.host, n)
+        // As the button itself sees the point, whatever transforms are around it.
+        if b != layout.NONE && turned_back(box_matrix(rt.host, b, layout.NONE)) is .Some(back) {
+            let at = back.apply(MouseEvent_x(mut rt, h).as_num().to_f32(), MouseEvent_y(mut rt, h).as_num().to_f32())
+            let edge = rt.host.view.tree.boxes[b].border
+            x = (at.x - edge.l).to_i32()
+            y = (at.y - edge.t).to_i32()
+        }
     }
     let i = field_ix(mut rt.host, n)
     rt.host.html_api.data[i].spot_x = x
