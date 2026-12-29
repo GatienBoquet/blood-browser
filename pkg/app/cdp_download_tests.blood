@@ -34,6 +34,13 @@ test "download names lose their percent escapes and get the extension of the typ
     assert named("application/pdf; charset=binary", "attachment", at, "") == "report.pdf"
     assert named("image/png", "", at, "chart") == "chart.png"
     assert named("text/csv", "", "data:text/csv,x", "") == "download.csv"
+    let exact = ""
+    for _ in 0..216 { exact.push("a") }
+    assert named("application/pdf", "", at, exact) == "$exact.pdf"
+    let multi = ""
+    for _ in 0..214 { multi.push("a") }
+    assert named("application/pdf", "", at, "${multi}é") == "${multi}é.pdf"
+    assert named("application/pdf", "", at, "${multi}界") == "${multi}.pdf"
     // A long name still has its extension when it's cut again to save the file.
     for letter in ["a","é","漢"] {
         let long = ""
