@@ -37,15 +37,13 @@ pub fn MouseEvent_page_y(mut rt: js.Runtime, this: Handle) -> f64 {
 }
 priv fn offset_origin(mut rt: js.Runtime, h: Handle) -> base.Point {
     let n = unwrap(rt, Event_target(rt, h)).as_node()
-    if n.is_some() && rt.host.slots.event.at[h.ix].dispatching { return padding_corner(mut rt, n) }
-    base.Point { x: 0.0, y: 0.0 }
-}
-priv fn padding_corner(mut rt: js.Runtime, n: base.NodeId) -> base.Point {
-    rt.host.ensure_layout()
-    if rt.host.box_of(n) is .Some(b) {
-        let i = rt.host.view.tree.of_node[n.ix]
-        let border = rt.host.view.tree.boxes[i].border
-        return base.Point { x: b.x + border.l, y: b.y + border.t }
+    if n.is_some() && rt.host.slots.event.at[h.ix].dispatching {
+        rt.host.ensure_layout()
+        if rt.host.box_of(n) is .Some(b) {
+            let i = rt.host.view.tree.of_node[n.ix]
+            let border = rt.host.view.tree.boxes[i].border
+            return base.Point { x: b.x + border.l, y: b.y + border.t }
+        }
     }
     base.Point { x: 0.0, y: 0.0 }
 }
