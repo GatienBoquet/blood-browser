@@ -1,0 +1,46 @@
+name: Perf
+# A group of small fixes together on main: all tests of the packages, smoke test and CDP suite.
+on:
+  push:
+    branches: ['perf/batch-reviews3']
+permissions:
+  contents: read
+concurrency:
+  group: perf-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - run: packaging/ci/provision-compiler-memory.sh
+      - run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq clang lld fonts-liberation binutils > /dev/null
+          echo "BLOOD_SYSROOT=$(packaging/glibc/sysroot.sh x64 "$RUNNER_TEMP/sysroot")" >> "$GITHUB_ENV"
+          echo "BLOOD_CC=$PWD/packaging/glibc/clang" >> "$GITHUB_ENV"
+      - run: export BLOOD_QUERY_V2_COLD=1; ./install.sh build --prefix "$PWD/built"
+      - uses: actions/upload-artifact@v7
+        with: { name: browser, path: built/bin/blood-browser }
+      - run: npm ci --prefix tests/cdp
+      - run: node tests/smoke/smoke.mjs built/bin/blood-browser --js
+      - if: always()
+        run: node tests/cdp/run.mjs --browser built/bin/blood-browser --jobs 3 2>&1 | tail -60
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: packaging/ci/provision-compiler-memory.sh
+      - run: sudo apt-get update -qq; sudo apt-get install -y -qq clang lld > /dev/null; ./install.sh toolchain
+      - run: PATH="$HOME/.blood/bin:$PATH" blood check
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - run: packaging/ci/provision-compiler-memory.sh
+      - run: sudo apt-get update -qq; sudo apt-get install -y -qq clang lld fonts-liberation > /dev/null; ./install.sh toolchain
+      - run: PATH="$HOME/.blood/bin:$PATH" BLOOD_TEST_COHORT=1 BLOOD_TEST_VM=1 blood test --all-reaching --slowest 5
