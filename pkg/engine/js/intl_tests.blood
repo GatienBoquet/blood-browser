@@ -184,3 +184,12 @@ test "Intl.DateTimeFormat checks Temporal endpoint types after coercing ordinary
     verify_script("try{Intl.DateTimeFormat().format(new Temporal.PlainMonthDay(3,4))}catch(e){e.name}","RangeError")?
     verify_script("let a=new Temporal.PlainDate(2025,2,3);Intl.DateTimeFormat('en',{timeZone:'-07:00'}).formatRangeToParts(a,a)[0].source","shared")?
 }
+
+test "Intl Japanese weekday time ranges preserve balanced parentheses across parts" {
+    let setup = "let f=new Intl.DateTimeFormat('ja',{timeZone:'UTC',weekday:'short',hour:'numeric',minute:'2-digit'}),a=Date.UTC(2020,2,1,15,4),b=Date.UTC(2020,2,1,16,4),p=f.formatRangeToParts(a,b),s=f.formatRange(a,b);"
+    verify_script("${setup}s.split('(').length===s.split(')').length && s.includes('日') && s.includes('15:04') && s.includes('16:04')","true")?
+    verify_script("${setup}p.map(x=>x.value).join('')===s && ['startRange','endRange','shared'].every(k=>{let v=p.filter(x=>x.source===k).map(x=>x.value).join('');return v.split('(').length===v.split(')').length})","true")?
+    verify_script("${setup}const group=k=>p.filter(x=>x.source===k).map(x=>x.value).join(''),l=group('startRange'),r=group('endRange'),both=group('shared');l.includes('15:04') && r.includes('16:04') && ((l.includes('(日)') && r.includes('(日)')) || both.includes('(日)'))","true")?
+    let english = setup.replace("'ja'","'en-US'")
+    verify_script("${english}s.startsWith('Sun') && p.map(x=>x.value).join('')===s","true")?
+}

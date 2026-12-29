@@ -295,6 +295,8 @@ priv fn ic_date_range(c: IC, a: Vec<ICPart>, b: Vec<ICPart>) -> Vec<ICPart> {
         if !has_time || !spec.contains("%s") && !spec.contains("%S") && (mut_start > 0 || ic_in("hour minute",diff)) {
             while shared+mut_start < a.len() {
                 let i = a.len()-shared-1
+                // Keep a weekday and its closing punctuation in the same range part.
+                if i > 0 && a[i].kind == "literal" && a[i].text == ")" && a[i-1].kind == "weekday" { break }
                 if a[i].text != b[i].text || !ic_in("literal year month dayPeriod timeZoneName",a[i].kind) { break }
                 shared += 1
             }
