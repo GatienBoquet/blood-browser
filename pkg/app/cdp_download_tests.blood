@@ -34,6 +34,13 @@ test "download names lose their percent escapes and get the extension of the typ
     assert named("application/pdf; charset=binary", "attachment", at, "") == "report.pdf"
     assert named("image/png", "", at, "chart") == "chart.png"
     assert named("text/csv", "", "data:text/csv,x", "") == "download.csv"
+    // A long name still has its extension when it's cut again to save the file.
+    for letter in ["a","é","漢"] {
+        let long = ""
+        for _ in 0..220 { long.push(letter) }
+        let name = named("application/pdf", "", at, long)
+        assert name.len() <= 220 && name.ends_with("$letter.pdf") && safe_name(name) == name
+    }
     // A server's own name, one with an extension and an unknown type stay as they are.
     assert named("application/pdf", "attachment; filename=report", at, "") == "report"
     assert named("application/pdf", "", at, "report.v2") == "report.v2"

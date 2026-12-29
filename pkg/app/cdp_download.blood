@@ -73,7 +73,11 @@ priv fn typed_name(name: str, kind: str) -> str {
         "audio/mpeg" => ".mp3", "audio/wav" => ".wav", "video/mp4" => ".mp4", "video/webm" => ".webm"
         _ => ""
     }
-    "$name$end"
+    if end == "" { return base.own(name) }
+    // `safe_name` cuts at 220 bytes, also when the file is saved: the end has to fit in.
+    let stem = ""
+    for c in name.chars() { if stem.len() + 4 + end.len() > 220 { break }; stem.push_scalar(c) }
+    "$stem$end"
 }
 
 /// A server must not choose the directory.
