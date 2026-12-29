@@ -104,6 +104,8 @@ pub struct Frag {
     /// Byte range in `Tree.text`.
     pub text_from: u32
     pub text_to: u32
+    /// Preserved trailing space advance included in this fragment.
+    pub hang: f32 = 0.0
     /// First and last fragment of its inline box: they carry the start and end border and padding.
     pub starts: bool
     pub ends: bool

@@ -502,3 +502,41 @@ test "hanging spaces are nothing to scroll to in a nested box, with padding, or 
         assert (x.scroll_w > x.client_width()) == wide
     }
 }
+
+test "hanging spaces on another line preserve overflow beyond a negative inline end margin" {
+    let widths: [f32; 2] = [0.0; 2]
+    for i in 0u64..2 {
+        let p = page()
+        p.s.texts[0].white_space = .PreWrap
+        let s = style(.Block)
+        s.width = px(60.0)
+        s.overflow_x = .Auto
+        s.overflow_y = .Auto
+        let root = add(mut p,0,move s)
+        let inner = style(.Inline)
+        inner.padding[1] = .Px(80.0)
+        inner.margin[1] = .Len(.Px(-80.0))
+        let span = add(mut p,root,move inner)
+        let _ = words(mut p,span,"ab")
+        let _ = element(mut p,root,"br",style(.Inline))
+        let _ = words(mut p,root,if i == 0 { "cd" } else { "cd                              " })
+        let t = solve(p)
+        let x = t.boxes[t.of_node[root]]
+        assert x.lines_to == x.lines_from + 2
+        let first = t.lines[x.lines_from]
+        let second = t.lines[x.lines_from + 1]
+        assert first.x + first.w <= 60.0
+        assert first.hang == 0.0
+        assert rect(t,span).right() > rect(t,root).right()
+        if i == 0 {
+            assert second.hang == 0.0
+        } else {
+            assert second.hang > 0.0
+            assert second.x + second.w > 60.0
+            assert second.x + second.w - second.hang <= 60.0
+        }
+        widths[i] = x.scroll_w
+    }
+    assert widths[0] > 60.0
+    assert widths[1] == widths[0]
+}
