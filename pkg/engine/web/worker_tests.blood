@@ -300,3 +300,27 @@ test "an error handled inside a worker stays there" {
     assert worker_wait(mut p,"log.includes('done')")
     assert p.evaluate("log.join('|')==='Uncaught Error: z 1|done'")? == "true"
 }
+
+test "a module worker that could not be loaded is over, one whose code throws is not" {
+    let p = Page.open(net.Handle.offline()?, PageOptions { scripts:true, visuals:false })
+    defer p.close()
+    let _ = p.set_content("<p>hi","https://a.test/p")
+    let _ = p.evaluate("""
+        var log = [], make = s => {
+            const w = new Worker(URL.createObjectURL(new Blob([s], {type: 'text/javascript'})), {type: 'module'});
+            w.onerror = e => { e.preventDefault(); log.push('error ' + e.message) };
+            w.onmessage = e => log.push(e.data);
+            w.postMessage(1);
+        };
+        make("import 'data:text/javascript,let let =';onmessage = () => postMessage('ran')")
+        """)?
+    assert worker_wait(mut p,"log.length===1")
+    assert p.host.running_workers().is_empty()
+    let _ = p.evaluate("log = []; make(\"import 'https://a.test/missing.js';onmessage = () => postMessage('ran')\")")?
+    assert worker_wait(mut p,"log.length===1")
+    assert p.host.running_workers().is_empty()
+    let _ = p.evaluate("log = []; make(\"onmessage = () => postMessage('ran');throw new Error('top')\")")?
+    assert worker_wait(mut p,"log.length===2")
+    assert p.evaluate("log.join('|')")? == "\"error Uncaught Error: top|ran\""
+    assert p.host.running_workers().len() == 1
+}

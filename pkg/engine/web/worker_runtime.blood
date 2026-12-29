@@ -314,12 +314,21 @@ priv fn run_worker(mut rt: js.Runtime, ix: u32) fails { js.Throw } {
     let tree = js.parse.parse(source, if module { .Module } else { .Script }, js.parse.Options {}) catch {
         js.ast.SyntaxError { message, .. } => fail win_error(mut rt, "SyntaxError", message)
     }
-    let _ = rt.eval_program(move tree, url) catch { js.Throw { v } => {
-        // Only a worker that hit a limit is over. Any other goes on after an error, like a page does.
-        if rt.terminated { fail js.Throw { v } }
+    let run = rt.eval_program(move tree, url) catch { js.Throw { v } => {
+        // A module only throws here when it or an import could not be loaded, so none of it ran.
+        // A service worker whose script throws is not registered, and one that hit a limit is over.
+        if rt.terminated || module || rt.host.platform.workers[ix].service != NO_SLOT { fail js.Throw { v } }
+        // Any other goes on after an error, like a page does.
         report_script_error(mut rt, v, NO_SLOT)
         js.UNDEFINED
     } }
+    // What the code of a module throws is in its promise.
+    if module && rt.class_of(run) == js.CLASS_PROMISE && rt.hidden(run, 0).bits == 2 {
+        rt.set_hidden(run, 4, js.TRUE)
+        let v = rt.hidden(run, 1)
+        if rt.terminated || rt.host.platform.workers[ix].service != NO_SLOT { fail js.Throw { v } }
+        report_script_error(mut rt, v, NO_SLOT)
+    }
 }
 
 /// Tell the `Worker` object about an error that nothing in its worker handled.
