@@ -487,7 +487,9 @@ pub fn Ctx.layout_flex(mut c:Ctx,b:u32,w:f32,h:f32,ph:f32,lo:f32,hi:f32) -> f32 
                     let transfer = flex_image_height(c,a.b,a.target,ph)
                     a.cross = if transfer.is_nan() { c.height_at(a.b,a.target,w,ph) } else { transfer }
                 }
-                if a.align is .LastBaseline && !flip {
+                if flex_auto(c,a.b,false,flip) || flex_auto(c,a.b,false,!flip) {
+                    // Cross-axis auto margins override baseline alignment.
+                } else if a.align is .LastBaseline && !flip {
                     let last = or_else(last_line(c,a.b),a.cross)
                     above = fmax(above,a.start + last)
                     below = fmax(below,a.end + a.cross - last)

@@ -20,6 +20,13 @@ test "last baseline lines items up at the end of the line" {
         let t = run(d,s,mut db,Map.new(),Options { viewport:base.Size { w:400.0,h:300.0 } })
         for i in 0..3 { assert rect(t,items[i].ix).y == want[i] }
     }
+    d.set_attr(box,base.atom.STYLE,"display:flex;align-items:last baseline;height:60px")
+    d.set_attr(items[1],base.atom.STYLE,"margin:auto 0 15px;width:20px;height:10px")
+    let s = e.style_all(mut d)
+    let t = run(d,s,mut db,Map.new(),Options { viewport:base.Size { w:400.0,h:300.0 } })
+    assert rect(t,items[0].ix).y == 30.0
+    assert rect(t,items[1].ix).y == 35.0
+    assert rect(t,items[2].ix).y == 40.0
 }
 
 test "last baseline finds the last line of a flex container inside" {
