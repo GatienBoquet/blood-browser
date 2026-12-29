@@ -103,6 +103,8 @@ test "the rotate property turns about the axis it names" {
     let cases: Vec<(str, [f32; 4])> = [
         ("y 60deg", [0.5, 0.0, 0.0, 1.0]), ("60deg y", [0.5, 0.0, 0.0, 1.0]), ("x 180deg", [1.0, 0.0, 0.0, -1.0]), ("0 1 0 180deg", [-1.0, 0.0, 0.0, 1.0])
         ("z 90deg", [0.0, 1.0, -1.0, 0.0]), ("0 0 -1 90deg", [0.0, -1.0, 1.0, 0.0]), ("90deg", [0.0, 1.0, -1.0, 0.0]), ("0 0 0 90deg", [1.0, 0.0, 0.0, 1.0])
+        // The turn keeps its depth for the transforms after it: two of 60 degrees make 120.
+        ("y 60deg;transform:rotateY(60deg)", [-0.5, 0.0, 0.0, 1.0]), ("x 40deg;transform:rotateY(60deg)", [0.5, 0.55667, 0.0, 0.76604])
     ]
     for c in cases {
         let d = dom.Document.new()
