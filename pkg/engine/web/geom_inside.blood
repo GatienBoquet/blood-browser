@@ -42,7 +42,7 @@ priv fn inside_rect(mut h: Host, n: base.NodeId) -> Option<base.Rect> {
     if b == layout.NONE { return .None }
     let x: view layout.LBox = h.view.tree.boxes[b]
     let w = x.w - x.border.l - x.border.r - x.padding.l - x.padding.r
-    let each = (x.h - x.border.t - x.border.b - x.padding.t - x.padding.b) / rows.to_f32()
+    let each = row_height(mut h, list)
     // Every label and option before it is a row above it, and those inside are its own.
     let above: u32 = 0
     let own: u32 = 0
@@ -71,6 +71,15 @@ priv fn list_rows(d: dom.Document, list: base.NodeId) -> i32 {
     if rows <= 1 && !many { 0 } else { std.num.max(rows, 1) }
 }
 
+/// What a row of list box `n` is painted with.
+priv fn row_height(mut h: Host, n: base.NodeId) -> f32 {
+    let id = style_of(h, n)
+    if id >= h.view.styles.pool.len() { return 0.0 }
+    let text: css.TextStyle = h.view.styles.texts[h.view.styles.pool[id].text].clone()
+    text.size *= text.zoom
+    paint.option_row_height(mut h.db, text)
+}
+
 /// The option or group label of list box `n` at a point of the viewport, or the element itself.
 priv fn row_hit(mut h: Host, n: base.NodeId, x: f32, y: f32) -> base.NodeId {
     if !h.doc.is_element(n, base.atom.SELECT) { return n }
@@ -82,9 +91,12 @@ priv fn row_hit(mut h: Host, n: base.NodeId, x: f32, y: f32) -> base.NodeId {
     let left = q.x - box.border.l - box.padding.l
     let top = q.y - box.border.t - box.padding.t
     let w = box.w - box.border.l - box.border.r - box.padding.l - box.padding.r
-    let t = box.h - box.border.t - box.border.b - box.padding.t - box.padding.b
-    if left < 0.0 || top < 0.0 || left >= w || top >= t { return n }
-    let row = (top + box.scroll_y) / (t / rows.to_f32())
+    let tall = box.h - box.border.t - box.border.b - box.padding.t - box.padding.b
+    if left < 0.0 || top < 0.0 || left >= w || top >= tall { return n }
+    let row = top + box.scroll_y
+    let each = row_height(mut h, n)
+    if each <= 0.0 { return n }
+    row /= each
     // The rows of `inside_rect`.
     let at = h.doc.at(n).first
     while at.is_some() {

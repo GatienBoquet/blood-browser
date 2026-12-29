@@ -42,6 +42,8 @@ pub struct FieldState {
     pub error: str = ""
     pub indeterminate: bool = false
     pub clicking: bool = false
+    /// The option of a list box that a Shift click counts from.
+    pub row_from: base.NodeId = base.NO_NODE
     pub constructing: bool = false
     pub files: Option<js.Root> = .None
     pub attached: bool = false
