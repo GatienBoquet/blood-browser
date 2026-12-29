@@ -8,6 +8,8 @@ pub fn Page.select_option(mut p: Page, selector: str, value: str) fails { LoadEr
 
 pub fn Page.select_at(mut p: Page, x: f32, y: f32, value: str) fails { LoadError } {
     let node = input_coordinate(mut p, x, y)?
+    // A row of a list box stands for the list.
+    while html_tag(p.host.doc, node) is "option" | "optgroup" { node = p.host.doc.at(node).parent }
     send_input(mut p, InputAction { kind: .Select, node, text: base.own(value) })?
 }
 
@@ -117,7 +119,9 @@ priv fn choose_row(mut rt: js.Runtime, opt: base.NodeId) {
     let items = select_items(rt.host.doc,list)
     let mods = rt.host.events.input.mods
     let many = has_html(rt.host.doc,list,"multiple")
-    let from = rt.host.events.input.row_from
+    // Each list keeps its own.
+    let field = field_ix(mut rt.host,list)
+    let from = rt.host.html_api.data[field].row_from
     if many && mods & 1 != 0 && items.contains(from) {
         let inside = false
         for item in items {
@@ -127,7 +131,7 @@ priv fn choose_row(mut rt: js.Runtime, opt: base.NodeId) {
             if end && from != opt { inside = !inside }
         }
     } else {
-        rt.host.events.input.row_from = opt
+        rt.host.html_api.data[field].row_from = opt
         if many && mods & 10 != 0 {
             let on = option_marked(rt.host.doc,opt)
             option_mark(mut rt.host.doc,opt,!on)
