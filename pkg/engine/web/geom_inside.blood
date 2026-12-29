@@ -76,7 +76,6 @@ priv fn row_height(mut h: Host, n: base.NodeId) -> f32 {
     let id = style_of(h, n)
     if id >= h.view.styles.pool.len() { return 0.0 }
     let text: css.TextStyle = h.view.styles.texts[h.view.styles.pool[id].text].clone()
-    text.size *= text.zoom
     paint.option_row_height(mut h.db, text)
 }
 
