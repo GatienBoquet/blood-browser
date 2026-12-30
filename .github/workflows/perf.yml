@@ -1,0 +1,22 @@
+name: Perf
+# A group of small fixes together on main: all tests of the packages, smoke test and CDP suite.
+on:
+  push:
+    branches: ['perf/batch-bis-p-af0249e9']
+permissions:
+  contents: read
+concurrency:
+  group: perf-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - run: packaging/ci/provision-compiler-memory.sh
+      - run: sudo apt-get update -qq; sudo apt-get install -y -qq clang lld > /dev/null; ./install.sh toolchain
+      - run: PATH="$HOME/.blood/bin:$PATH" blood check
+
