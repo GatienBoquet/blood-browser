@@ -170,11 +170,15 @@ priv fn on_head(mut h: Host, id: u64, move head: net.Head) {
     journal_address(mut h, doc, url)
     let attached = std.text.eq_ignore_ascii_case(header(head, "content-disposition").trim(), "attachment")
         || lower(header(head, "content-disposition")).starts_with("attachment;")
-    if head.navigation_referrer is .Some(value) { h.view.referrer = value.clone() }
-    // Local documents keep their creator's policy. A new HTTP response
-    // replaces it (even with the default) before declaring a refresh.
-    if !url.starts_with("blob:") && !url.starts_with("data:") {
-        h.view.referer_policy = net.response_referrer_policy(head.headers)
+    // A policy list falls back to its last understood directive.
+    for field in head.headers {
+        if field.name != "referrer-policy" { continue }
+        for item in field.value.split(",") {
+            let rule = lower(item.trim())
+            if rule is "no-referrer" | "no-referrer-when-downgrade" | "same-origin" | "origin" | "strict-origin" | "origin-when-cross-origin" | "strict-origin-when-cross-origin" | "unsafe-url" {
+                h.view.referer_policy = move rule
+            }
+        }
     }
     // The header asks for the same as `<meta http-equiv=refresh>`, and comes before one.
     if !attached && parse_refresh(header(head, "refresh")) is .Some(r) {
@@ -455,8 +459,7 @@ priv fn document_parsed(mut h: Host) {
 /// The delay counts from the end of the load, as in Chrome: nothing of the page is cut off.
 priv fn declare_refresh(mut h: Host, r: Refresh) {
     let .Some(u) = h.resolve(r.url) else { return }
-    let queued = (r.seconds, u.clone(), navigation_source(h))
-    if h.view.phase is .Complete { h.view.refresh = .Some(move queued) } else { h.view.declared = .Some(move queued) }
+    if h.view.phase is .Complete { h.view.refresh = .Some((r.seconds, u.clone())) } else { h.view.declared = .Some((r.seconds, u.clone())) }
     h.view.arrival = .Replace
 }
 

@@ -215,29 +215,24 @@ priv fn note_once(mut h: Host, text: str) {
 }
 
 /// Start loading `url` into the current document, which must be new.
-pub fn Host.navigate(mut h: Host, url: str, referrer: str, frame_blob: bool = false, referer_policy: str = "") {
+pub fn Host.navigate(mut h: Host, url: str, referrer: str, frame_blob: bool = false) {
     h.clock.start()
     if h.at == 0 { h.quiet_two_since = now() }
     h.view.phase = .Requested
-    h.view.referrer = document_referrer_policy(referrer, if url.is_empty() { "about:blank" } else { url }, referer_policy)
+    h.view.referrer = base.own(referrer)
     h.doc.url = base.own(url)
     if url == "about:blank" || url.is_empty() {
-        h.view.referer_policy = base.own(referer_policy)
         h.set_content("", "about:blank")
         return
     }
     if url == "about:srcdoc" && h.view.parent == NO_SLOT {
         // Only frames can show one: for a window it's an address that doesn't work, with an origin of its own.
         h.view.opaque_origin = true
-        h.view.referer_policy = base.own(referer_policy)
         h.set_content("", url)
         return
     }
     let dest: net.Dest = if h.view.parent == NO_SLOT { .Document } else { .Frame }
-    // A blob or data frame already has its creator's policy. An element
-    // override governs the navigation, not the new document's subrequests.
-    if !url.starts_with("blob:") && !url.starts_with("data:") { h.view.referer_policy = "" }
-    let _ = h.request(net.Request { url: base.own(url), dest, mode: .Navigate, stream: true, referrer: base.own(referrer), referer_policy: base.own(referer_policy) }, .Document, frame_blob)
+    let _ = h.request(net.Request { url: base.own(url), dest, mode: .Navigate, stream: true, referrer: base.own(referrer) }, .Document, frame_blob)
 }
 
 /// Make the current document from text that needs no request.
