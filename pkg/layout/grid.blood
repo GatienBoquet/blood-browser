@@ -242,19 +242,29 @@ priv fn named_span(names:Vec<Vec<base.Atom>>,at:u32,name:base.Atom,nth:u32,backw
 priv fn placement(c:Ctx,id:u32,pair:(css.GridLine,css.GridLine),n:u32,col:bool,names:Vec<Vec<base.Atom>>) -> (u32,u32) {
     let a = line_number(c,id,names,pair.0,n,col,false)
     let z = line_number(c,id,names,pair.1,n,col,true)
-    if !names.is_empty() {
-        if a == NONE && pair.0 is .Named { .. } { a = sub_line(names,pair.0,n) }
-        if z == NONE && pair.1 is .Named { .. } { z = sub_line(names,pair.1,n) }
-    }
-    if a != NONE && a > 2 * TRACK_LIMIT && z == NONE { return (a,1) }
-    if a != NONE && a > 2 * TRACK_LIMIT { a = 0 }
-    if z != NONE && z > 2 * TRACK_LIMIT { z = 0 }
+    if a == NONE && pair.0 is .Named { .. } { a = sub_line(names,pair.0,n) }
+    if z == NONE && pair.1 is .Named { .. } { z = sub_line(names,pair.1,n) }
     let span:u32 = 1
     for line in [pair.0,pair.1] {
         match line {
             .Span(k) | .SpanNamed { nth:k,.. } => { span = std.num.clamp(k,1,TRACK_LIMIT) }
             _ => {}
         }
+    }
+    let before_a = a != NONE && a > 2 * TRACK_LIMIT
+    let before_z = z != NONE && z > 2 * TRACK_LIMIT
+    if before_a || before_z {
+        let start = if before_a { -(NONE - a).to_i64() } else { a.to_i64() }
+        let end = if before_z { -(NONE - z).to_i64() } else { z.to_i64() }
+        if a == NONE { start = end - span.to_i64() }
+        if z != NONE {
+            let first = std.num.min(start,end)
+            let last = std.num.max(start,end)
+            start = first
+            span = std.num.clamp(last - first,1i64,TRACK_LIMIT.to_i64()).to_u32()
+        }
+        let distance = std.num.min(-start,TRACK_LIMIT.to_i64()).to_u32()
+        return (NONE - distance,span)
     }
     if a != NONE && pair.1 is .SpanNamed { name,nth } { span = named_span(names,a,name,nth,false) }
     if z != NONE && pair.0 is .SpanNamed { name,nth } { span = named_span(names,z,name,nth,true) }
@@ -367,8 +377,15 @@ priv fn translate_line(line:u32,leading:u32) -> u32 {
     std.num.min(pos,TRACK_LIMIT - 1)
 }
 
-priv fn prepend_implicit(mut v:Vec<Track>,n:u32) {
-    let new:Vec<Track> = Vec.filled(n.to_u64(),Track {})
+priv fn prepend_implicit(c:Ctx,id:u32,mut v:Vec<Track>,n:u32,col:bool,whole:f32) {
+    let new:Vec<Track> = []
+    let count:u64 = 0
+    if id != NONE {
+        let g = c.grids[id]
+        count = if col { g.auto_columns.len() } else { g.auto_rows.len() }
+    }
+    let offset = if count > 0 { (count - n.to_u64() % count) % count } else { 0 }
+    implicit(c,id,mut new,n,col,whole,offset)
     new.append_move(std.mem.take(mut v))
     new.truncate(TRACK_LIMIT.to_u64())
     v = move new
@@ -438,15 +455,13 @@ priv fn grid(mut c:Ctx,b:u32,w:f32,h:f32) -> Grid {
             a.row = translate_line(a.row,leading_y)
         }
     }
-    if id != NONE {
-        if !c.grids[id].columns.subgrid && leading_x > 0 {
-            prepend_implicit(mut g.x,leading_x)
-            leading_x = 0
-        }
-        if !c.grids[id].rows.subgrid && leading_y > 0 {
-            prepend_implicit(mut g.y,leading_y)
-            leading_y = 0
-        }
+    if leading_x > 0 && (id == NONE || !c.grids[id].columns.subgrid) {
+        prepend_implicit(c,id,mut g.x,leading_x,true,if vertical { h } else { w })
+        leading_x = 0
+    }
+    if leading_y > 0 && (id == NONE || !c.grids[id].rows.subgrid) {
+        prepend_implicit(c,id,mut g.y,leading_y,false,if vertical { w } else { h })
+        leading_y = 0
     }
     place_cells(mut g,id != NONE && c.grids[id].flow_column,id != NONE && c.grids[id].dense)
     let cols:u32 = 0
@@ -454,6 +469,12 @@ priv fn grid(mut c:Ctx,b:u32,w:f32,h:f32) -> Grid {
     let clipped_x = id != NONE && c.grids[id].columns.subgrid && !g.xnames.is_empty() && !g.x.is_empty()
     let clipped_y = id != NONE && c.grids[id].rows.subgrid && !g.ynames.is_empty() && !g.y.is_empty()
     for a in mut g.cells {
+        if clipped_x && a.col < leading_x {
+            a.cols -= std.num.min(a.cols - 1,leading_x - a.col)
+        }
+        if clipped_y && a.row < leading_y {
+            a.rows -= std.num.min(a.rows - 1,leading_y - a.row)
+        }
         a.col = if a.col > leading_x { a.col - leading_x } else { 0 }
         a.row = if a.row > leading_y { a.row - leading_y } else { 0 }
         if clipped_x {
