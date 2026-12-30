@@ -65,7 +65,7 @@ priv fn syntax_bytes(tree: view js.ast.Program) -> u64 {
         + tree.scopes.len() * 24 + tree.classes.len() * 44 + tree.members.len() * 16 + tree.spans.len() * 60
 }
 
-pub fn Runtime.eval_program(mut rt: Runtime, move tree: js.ast.Program, name: str, move place: Option<ScriptPlace> = .None) -> Value fails { Throw } {
+pub fn Runtime.eval_program(mut rt: Runtime, move tree: js.ast.Program, name: str, move place: Option<str> = .None) -> Value fails { Throw } {
     if tree.is_module {
         return rt.run_module_program(move tree, name, false)?
     }

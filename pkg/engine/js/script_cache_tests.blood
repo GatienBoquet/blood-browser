@@ -39,11 +39,11 @@ test "never reuse eval, non-web, rejected or short scripts; evict the oldest tre
     assert c.bytes == 0
     for i in 0..97 {
         let src = "$i;$padding"
-        keep_tree(mut c, js.parse.parse(src, .Script, js.parse.Options { web_compat:true })?, ScriptPlace { web_compat:true })
+        keep_tree(mut c, js.parse.parse(src, .Script, js.parse.Options { web_compat:true })?, script_place(true))
     }
     assert c.trees.len() == 96 && c.bytes < TREE_LIMIT
-    assert matching_tree(c, "0;$padding", false, ScriptPlace { web_compat:true }).is_none()
-    assert matching_tree(c, "96;$padding", false, ScriptPlace { web_compat:true }).is_some()
+    assert matching_tree(c, "0;$padding", false, script_place(true)).is_none()
+    assert matching_tree(c, "96;$padding", false, script_place(true)).is_some()
 }
 
 test "module goal is part of the key, even for identical source" {
@@ -58,8 +58,8 @@ test "module goal is part of the key, even for identical source" {
         }
         rt.host.o.scripts = true
         std.mem.swap(mut rt.host.script_cache, mut c)
-        assert matching_tree(rt.host.script_cache, src, false, ScriptPlace { web_compat:true }).is_none()
-        assert matching_tree(rt.host.script_cache, src, true, ScriptPlace { web_compat:false }).is_some() == (i == 1)
+        assert matching_tree(rt.host.script_cache, src, false, script_place(true)).is_none()
+        assert matching_tree(rt.host.script_cache, src, true, script_place(false)).is_some() == (i == 1)
         let tree = parse_web(mut rt.host, src, .External, true)?
         assert tree.is_module && rt.host.script_cache.bytes == 0
         let _ = rt.run_module_program(move tree, "https://example.test/$i.js", false)?
@@ -250,7 +250,7 @@ test "a page's script with one other byte, digits included, is parsed" {
         defer { page_ends(mut rt, mut c); rt.close_reusing(mut c) }
         assert rt.eval_external(src, "x.js")? == Value.int(17)
     }
-    let place = ScriptPlace { key: "https://a.test https://a.test", web_compat: true }
+    let place = script_place(true, "https://a.test https://a.test")
     let text: [u8] = src
     let bytes = std.slice.to_vec(text)
     for i in 0..bytes.len() {
@@ -266,7 +266,7 @@ test "a page's script with one other byte, digits included, is parsed" {
     }
     assert c.trees.len() == 1
     assert (try take_like(mut c, bytes, true, place)).is_err()
-    assert (try take_like(mut c, bytes, false, ScriptPlace { key: "https://a.test https://a.test" })).is_err()
+    assert (try take_like(mut c, bytes, false, script_place(false, "https://a.test https://a.test"))).is_err()
     assert (try take_like(mut c, bytes, false, place)).is_ok()
 }
 
