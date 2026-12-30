@@ -156,6 +156,12 @@ table("skeletons",l=>{
     const glue=skeleton(dt(l,{...date,...time})).replace(skeleton(dt(l,date)),"@").replace(skeleton(dt(l,time)),"#")
     a.push(glue.includes("@")&&glue.includes("#")?glue:"")
   }
+  // A weekday alone joins a time in its own way: "Sun 3:00 PM".
+  for(const hour12 of [false,true])for(const more of [{},{minute:"numeric"},{minute:"numeric",second:"numeric"}]){
+    const date={weekday:"long"}, time={hour:"numeric",hour12,...more}
+    const glue=skeleton(dt(l,{...date,...time})).replace(skeleton(dt(l,date)),"@").replace(skeleton(dt(l,time)),"#")
+    a.push(glue.includes("@")&&glue.includes("#")?glue:"")
+  }
   return a
 })
 table("months",l=>{
