@@ -341,6 +341,7 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
     page.host.attach_jit(move jit)
     page.prepare_navigation(window)
     page.lend_sheet(mut window)
+    page.lend_scripts(mut window, j_str(open, "client"), j_str(open, "context"))
     page.host.tools.connect(out.share(), .Some(web.Relay.new(sinks.sink(), move events)))
     page.sync_hook = .Some(web.SyncHook { run: sync_network })
     page.host.platform.pause_workers = true
@@ -481,7 +482,7 @@ priv fn cdp_page(move io: net.Handle, open: std.json.Value, config: CdpPageConfi
         if page.runtimes[i].terminated || page.runtimes[i].out_of_memory { ticket = 0 }
     }
     let by_thread = relayed(page)
-    if ticket != 0 { page.return_sheet(mut window) }
+    if ticket != 0 { page.return_sheet(mut window); page.return_scripts(mut window) }
     page.close()
     (ticket, by_thread)
 }
