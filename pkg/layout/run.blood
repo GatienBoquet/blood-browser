@@ -411,11 +411,13 @@ priv fn padded_extent(mut c:Ctx,b:u32) -> base.Point {
     let pad = c.t.boxes[b].padding
     let end_x:f32 = 0.0
     let end_y:f32 = 0.0
+    // Spaces that hang at the end of a line are nothing to scroll to.
+    let content_end = if !c.tx(b).rtl && c.tx(b).mode is .HorizontalTb { c.left_edge(b) + c.t.boxes[b].w - c.bp_x(b) } else { std.f32.INFINITY }
     let low_x = c.t.boxes[b].w - bd.r
     let low_y = c.t.boxes[b].h - bd.b
     for i in c.t.boxes[b].lines_from..c.t.boxes[b].lines_to {
         let line = c.t.lines[i]
-        end_x = fmax(end_x,line.x + line.w)
+        end_x = fmax(end_x,fmin(line.x + line.w,fmax(line.x + line.w - line.hang,content_end)))
         end_y = fmax(end_y,line.y + line.h)
         low_x = fmin(low_x,line.x)
         low_y = fmin(low_y,line.y)
@@ -437,6 +439,46 @@ priv fn padded_extent(mut c:Ctx,b:u32) -> base.Point {
     base.Point { x:fmax(0.0,bd.l + pad.l - low_x),y:fmax(0.0,bd.t + pad.t - low_y) }
 }
 
+/// Union fragment ends in the owning block's border-box coordinates.
+/// Only fragments containing hanging spaces lose their trailing advance.
+priv fn hanging_ends(c: Ctx, b: u32, mut hung: Map<u32,f32>) {
+    let x = c.t.boxes[b]
+    let edge = c.left_edge(b) + x.w - c.bp_x(b)
+    let hangs = false
+    for j in x.lines_from..x.lines_to {
+        let line = c.t.lines[j]
+        if line.hang <= 0.0 { continue }
+        for i in line.from..line.to {
+            let f = c.t.frags[i]
+            if f.hang > 0.0 && c.t.boxes[f.box].origin == b {
+                hung.insert(f.box,edge)
+                hangs = true
+            }
+        }
+    }
+    if !hangs { return }
+    for j in x.lines_from..x.lines_to {
+        let line = c.t.lines[j]
+        for i in line.from..line.to {
+            let f = c.t.frags[i]
+            if c.t.boxes[f.box].origin == b && hung.lookup(f.box) is .Some(end) {
+                hung.insert(f.box,fmax(end,f.x + f.w - f.hang))
+            }
+        }
+    }
+}
+
+/// Whether inline content `b` stays where the lines of `block` put it, with nothing of its own sticking out.
+priv fn in_lines(c: Ctx, b: u32, block: u32) -> bool {
+    if c.t.boxes[b].kind is .Inline && c.t.boxes[b].scroll_w + c.t.boxes[b].border.l > c.t.boxes[b].w + EPS { return false }
+    let at = b
+    while at != block && at != NONE {
+        if c.w[at].rx != 0.0 { return false }
+        at = c.t.boxes[at].parent
+    }
+    true
+}
+
 /// Postorder by coordinate origin, not insertion order (anonymous wrappers come last).
 priv fn overflow(mut c: Ctx, styles: css.Styles) {
     let n = c.t.boxes.len().to_u32()
@@ -444,6 +486,7 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
     // How far content reaches beyond the padding box at its start.
     let left: Vec<f32> = Vec.filled(n.to_u64(),0.0)
     let top: Vec<f32> = Vec.filled(n.to_u64(),0.0)
+    let hung: Map<u32,f32> = Map.new()
     for b in 0..n {
         let p = c.t.boxes[b].origin
         if p != NONE { count[p] += 1 }
@@ -452,6 +495,9 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
         c.t.boxes[b].scroll_w = fmax(0.0,c.t.boxes[b].w - bd.l - bd.r)
         c.t.boxes[b].scroll_h = fmax(0.0,c.t.boxes[b].h - bd.t - bd.b)
         if !(c.t.boxes[b].kind is .Text | .Inline) { c.t.boxes[b].scroll_back = runs_back(c,b) }
+        if c.t.boxes[b].lines_to > c.t.boxes[b].lines_from && !c.tx(b).rtl && c.tx(b).mode is .HorizontalTb {
+            hanging_ends(c,b,mut hung)
+        }
         if b != 0 && !c.has(b,W_VIEWPORT_OVERFLOW) &&
             (!(c.st(b).overflow_x is .Visible | .Clip) || !(c.st(b).overflow_y is .Visible | .Clip)) {
             let begins = padded_extent(mut c,b)
@@ -516,6 +562,7 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
                         low_y = fmin(low_y,x.y - c.w[b].ry)
                     }
                 }
+                if x.kind is .Text | .Inline && hung.lookup(b) is .Some(end) && right > end && in_lines(c,b,p) { right = end }
                 if back & 1 == 0 { c.t.boxes[p].scroll_w = fmax(c.t.boxes[p].scroll_w,right - bd.l) }
                 if back & 2 == 0 { c.t.boxes[p].scroll_h = fmax(c.t.boxes[p].scroll_h,bottom - bd.t) }
                 left[p] = fmax(left[p],bd.l - low_x)
