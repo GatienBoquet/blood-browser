@@ -1,0 +1,18 @@
+name: Perf
+on:
+  push:
+    branches: ['perf/run-upload']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  upload:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh run download 52767869805 -n browser -D before; gh run download 52794200491 -n browser -D after; chmod +x before/* after/*
+          cd perf-upload; npm init -y > /dev/null; npm i playwright@1.66.1 > /dev/null; npx playwright install --with-deps --only-shell chromium > /dev/null
+          node up.mjs ../before/blood-browser ../after/blood-browser
