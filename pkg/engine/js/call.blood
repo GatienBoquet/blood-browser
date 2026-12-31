@@ -50,6 +50,8 @@ pub struct Unit {
     pub column: u32 = 0
     /// For code from `eval`: "eval at NAME (PLACE)".
     pub origin: str = ""
+    /// Byte where each line starts, made when the first error needs a position.
+    pub lines: Vec<u32> = []
     /// UTF-16 offsets at 1 KiB boundaries, populated only for long stack locations.
     pub columns: Vec<u32> = []
 }
