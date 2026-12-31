@@ -11,14 +11,11 @@ namespace js
 /// the last page of its context here, those of what the client evaluated with the client.
 pub struct ScriptCache {
     pub enabled: bool = false
-    /// For automation: tell places apart.
-    priv by_place: bool = false
-    /// Whose pages the trees come from: a client that isn't to know of the others. Another one starts empty.
-    priv client: str = ""
-    /// The browser context of the page scripts in here.
-    priv context: str = ""
+    /// For automation, where places are told apart: whose pages the trees come from, a client that isn't to know
+    /// of the others, and after a space the browser context of the page scripts in here. Else empty. All in one
+    /// field, as every page and heap holds this struct, and the compiler has a limit on their size.
+    priv owner: str = ""
     priv trees: Vec<js.ast.Program> = []
-    priv places: Vec<str> = []
     priv bytes: u64 = 0
 }
 
@@ -36,27 +33,30 @@ pub fn ScriptCache.new() -> ScriptCache { ScriptCache {} }
 
 /// For the next page of an automation process, in a browser context of this client.
 pub fn ScriptCache.for_page(mut c: ScriptCache, client: str, context: str) {
-    if !c.by_place || c.client != client {
-        c = ScriptCache { enabled: true, by_place: true, client: base.own(client), context: base.own(context) }
+    let owner = "$client $context"
+    if !c.owner.starts_with("$client ") {
+        c = ScriptCache { enabled: true, owner }
         return
     }
-    if c.context == context { return }
-    c.context = base.own(context)
+    if c.owner == owner { return }
+    c.owner = move owner
     // What pages loaded stays in their context, or a site could tell that it was open in another one.
     let i = c.trees.len()
     while i > 0 {
         i -= 1
-        if placeless(c.places[i]) { continue }
+        if placeless(c.trees[i].place) { continue }
         let _ = take_tree(mut c, i) catch { NotFound {} => return }
     }
 }
+
+priv fn ScriptCache.by_place(c: ScriptCache) -> bool { !c.owner.is_empty() }
 
 pub fn ScriptCache.size(c: ScriptCache) -> u64 { c.bytes }
 
 priv const TREE_LIMIT: u64 = 32 * 1024 * 1024
 
 /// Bytes of trees worth keeping in the page that runs them.
-pub fn ScriptCache.room(c: ScriptCache) -> u64 { if c.by_place { TREE_LIMIT } else { 0 } }
+pub fn ScriptCache.room(c: ScriptCache) -> u64 { if c.by_place() { TREE_LIMIT } else { 0 } }
 
 priv fn tree_bytes(t: js.ast.Program) -> u64 {
     std.mem.size_of<js.ast.Program>() + t.source.cap() + t.extra.cap()
@@ -79,7 +79,7 @@ priv fn tree_bytes(t: js.ast.Program) -> u64 {
 /// byte on a hit (without the parser's trailing padding).
 priv fn matching_tree(c: ScriptCache, source: [u8], module: bool, place: str) -> Option<u64> {
     for i in 0..c.trees.len() {
-        if c.trees[i].is_module != module || c.places[i] != place { continue }
+        if c.trees[i].is_module != module || c.trees[i].place != place { continue }
         let bytes = c.trees[i].text()
         if bytes.len() == source.len() && bytes.eq(source) { return .Some(i) }
     }
@@ -126,16 +126,15 @@ priv fn renumber(mut t: js.ast.Program, source: [u8]) -> bool {
 priv fn take_like(mut c: ScriptCache, source: [u8], module: bool, place: str) -> js.ast.Program fails { NotFound } {
     if matching_tree(c, source, module, place) is .Some(i) { return take_tree(mut c, i)? }
     // Only what a client evaluates: a page's scripts are the same each time.
-    let client = c.by_place && placeless(place)
+    let client = c.by_place() && placeless(place)
     for i in 0..c.trees.len() {
-        if client && c.trees[i].is_module == module && c.places[i] == place && renumber(mut c.trees[i], source) { return take_tree(mut c, i)? }
+        if client && c.trees[i].is_module == module && c.trees[i].place == place && renumber(mut c.trees[i], source) { return take_tree(mut c, i)? }
     }
     fail NotFound {}
 }
 
 priv fn take_tree(mut c: ScriptCache, index: u64) -> js.ast.Program fails { NotFound } {
     let t = c.trees.remove(index)?
-    let _ = c.places.remove(index)?
     c.bytes -= tree_bytes(t)
     move t
 }
@@ -145,10 +144,10 @@ priv fn keep_tree(mut c: ScriptCache, move t: js.ast.Program, move place: str) {
     if !t.is_whole() { return }
     if size > TREE_LIMIT { return }
     // A client's scripts run in two worlds of the same document, so one tree isn't enough.
-    let most: u64 = if c.by_place && placeless(place) { 2 } else { 1 }
+    let most: u64 = if c.by_place() && placeless(place) { 2 } else { 1 }
     let same: u64 = 0
     for i in 0..c.trees.len() {
-        if c.trees[i].is_module == t.is_module && c.places[i] == place && c.trees[i].text().eq(t.text()) { same += 1 }
+        if c.trees[i].is_module == t.is_module && c.trees[i].place == place && c.trees[i].text().eq(t.text()) { same += 1 }
     }
     if same >= most { return }
     while c.trees.len() >= 96 || c.bytes + size > TREE_LIMIT {
@@ -157,8 +156,8 @@ priv fn keep_tree(mut c: ScriptCache, move t: js.ast.Program, move place: str) {
     // record_module sets this linker bit for top-level await.
     if t.is_module { t.funcs[0].is_async = false }
     c.bytes += size
+    t.place = move place
     c.trees.push(move t)
-    c.places.push(move place)
 }
 
 pub fn Runtime.close_reusing(move rt: Runtime, mut c: ScriptCache) {
@@ -175,9 +174,9 @@ pub fn Runtime.close_reusing(move rt: Runtime, mut c: ScriptCache) {
 priv fn place_for(h: web.Host, size: u64, from: ScriptFrom, module: bool) -> Option<str> {
     if !h.script_cache.enabled || from is .Inline || size < 4096 || size > 4 * 1024 * 1024 { return .None }
     let web_compat = !module && h.o.scripts
-    if from is .Client { return if h.script_cache.by_place { .Some(script_place(web_compat)) } else { .None } }
+    if from is .Client { return if h.script_cache.by_place() { .Some(script_place(web_compat)) } else { .None } }
     if !h.o.scripts { return .None }
-    if !h.script_cache.by_place { return .Some(script_place(web_compat)) }
+    if !h.script_cache.by_place() { return .Some(script_place(web_compat)) }
     let key = h.script_site()
     if key.is_empty() { .None } else { .Some(script_place(web_compat, key)) }
 }

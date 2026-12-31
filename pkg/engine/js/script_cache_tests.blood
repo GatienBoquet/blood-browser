@@ -111,11 +111,11 @@ test "in automation a tree goes back only to the same origin and client" {
         assert before - rt.host.script_cache.trees.len() == kept[i]
         i += 1
     }
-    assert c.trees.len() == 2 && c.places.len() == 2
+    assert c.trees.len() == 2
     c.for_page("one", "A")
     assert c.trees.len() == 2
     c.for_page("two", "A")
-    assert c.trees.is_empty() && c.places.is_empty() && c.bytes == 0
+    assert c.trees.is_empty() && c.bytes == 0
 }
 
 test "what a client evaluates in two worlds is kept twice, apart from the same text in a page" {
