@@ -72,7 +72,7 @@ priv fn tree_bytes(t: js.ast.Program) -> u64 {
         + t.requests.cap() * std.mem.size_of<js.ast.Request>()
         + t.imports.cap() * std.mem.size_of<js.ast.ImportEntry>()
         + t.exports.cap() * std.mem.size_of<js.ast.ExportEntry>() + t.spans.cap() * std.mem.size_of<js.parse.Span>()
-        + t.copies.cap() * 8 + t.lines.cap() * 4 + js.parse.names_bytes(t.names)
+        + t.copies.cap() * 8 + js.parse.names_bytes(t.names)
 }
 
 /// Length nearly always distinguishes bundles. Always verify every source
