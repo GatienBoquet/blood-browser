@@ -141,3 +141,11 @@ test "pointer: the rows of a zoomed list box are as tall as they are painted" {
     // The place is zoomed as well: from 20 down, 49 pixels each.
     assert p.evaluate("(r=>[r.y+10,r.y+60,r.y+110,r.y+160].map(y=>document.elementFromPoint(r.x+5,y).id).join(''))(document.querySelector('#x').getBoundingClientRect())")? == "\"abcx\""
 }
+
+test "pointer: rows of a disabled list box suppress mouse events" {
+    let p = input_page("<select id=x disabled size=4><option>A<option>B<option>C</select>")?
+    defer p.close()
+    let _ = p.evaluate("var events=[];for(const k of ['mousedown','mouseup','click'])x.addEventListener(k,()=>events.push(k))")?
+    p.click_at(18.0,35.0)?
+    assert p.evaluate("events.length===0 && x.selectedIndex===-1")? == "true"
+}

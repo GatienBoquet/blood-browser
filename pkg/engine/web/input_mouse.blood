@@ -116,6 +116,10 @@ priv fn pointer_target(mut rt: js.Runtime, node: base.NodeId, pt: base.Point, mo
 
 /// Whether the pointer events let mouse events come, and those the press do what it does.
 priv fn click_disabled(d: dom.Document, n: base.NodeId) -> bool {
+    if n.is_some() && html_tag(d, n) is "option" | "optgroup" {
+        let owner = option_select(d, n, d.is_element(n, base.atom.OPTION))
+        if owner.is_some() && control_disabled(d, owner) { return true }
+    }
     n.is_some() && html_tag(d, n) is "button" | "input" | "select" | "textarea" && control_disabled(d, n)
 }
 
