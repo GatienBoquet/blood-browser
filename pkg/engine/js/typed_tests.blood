@@ -251,6 +251,13 @@ test "typed array from character codes gives what calling the callback for each 
                 if(T.from(s,f).join()!==T.from(s,slow).join()||T.from(s,f).length!==[...s].length)bad.push(T.name+s.length);
         bad.join()
         """, "")?
+    // Distinct patterns across two full copy chunks and a partial tail.
+    verify_script_with_deadline("""
+        let slow=function(c){let n=c.charCodeAt(0);return n};
+        let s='!'+ 'aZ'.repeat(1<<19)+'é7'.repeat(1<<19)+'end';
+        let fast=Uint8Array.from(s,c=>c.charCodeAt(0)), ref=Uint8Array.from(s,slow);
+        fast.length===ref.length && fast.every((v,i)=>v===ref[i])
+        """, "true", 30_000_000_000)?
     verify_script("try{BigInt64Array.from('ab',c=>c.charCodeAt(0))}catch(e){e.name}", "TypeError")?
     // A longer array of the constructor's own keeps its rest, a shorter one is refused.
     verify_script("let b=new Uint8Array(6).fill(7);Uint8Array.from.call(function(n){return b.subarray(1)},'abc',c=>c.charCodeAt(0)).join()+b.join()", "97,98,99,7,77,97,98,99,7,7")?
