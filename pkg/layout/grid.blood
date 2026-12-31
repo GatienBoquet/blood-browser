@@ -224,14 +224,15 @@ priv fn sub_line(names:Vec<Vec<base.Atom>>,line:css.GridLine,n:u32) -> u32 {
 
 /// Count matching lines from the opposite edge, not from the start
 /// of the explicit grid. Beyond its boundary every implicit line matches.
-priv fn named_span(names:Vec<Vec<base.Atom>>,at:u32,name:base.Atom,nth:u32,backward:bool) -> u32 {
+priv fn named_span(names:Vec<Vec<base.Atom>>,at:u32,name:base.Atom,nth:u32,backward:bool,n:u32) -> u32 {
     let left = std.num.clamp(nth,1,TRACK_LIMIT)
     let step:u32 = 0
+    let start = if at > 2 * TRACK_LIMIT { -(NONE - at).to_i64() } else { at.to_i64() }
     while step < TRACK_LIMIT {
         step += 1
-        if backward && step > at { break }
-        let line = if backward { at - step } else { at + step }
-        if line >= names.len() || names[line].contains(name) {
+        let line = if backward { start - step.to_i64() } else { start + step.to_i64() }
+        // Unnamed explicit lines do not count, even when the name table is empty.
+        if line < 0 || line > n.to_i64() || (line.to_u64() < names.len() && names[line.to_u64()].contains(name)) {
             left -= 1
             if left == 0 { return step }
         }
@@ -251,6 +252,9 @@ priv fn placement(c:Ctx,id:u32,pair:(css.GridLine,css.GridLine),n:u32,col:bool,n
             _ => {}
         }
     }
+    if a != NONE && pair.1 is .SpanNamed { name,nth } { span = named_span(names,a,name,nth,false,n) }
+    if z != NONE && pair.0 is .SpanNamed { name,nth } { span = named_span(names,z,name,nth,true,n) }
+    if a == NONE && z != NONE && z < span && pair.0 is .SpanNamed { .. } { return (NONE - (span - z),span) }
     let before_a = a != NONE && a > 2 * TRACK_LIMIT
     let before_z = z != NONE && z > 2 * TRACK_LIMIT
     if before_a || before_z {
@@ -266,8 +270,6 @@ priv fn placement(c:Ctx,id:u32,pair:(css.GridLine,css.GridLine),n:u32,col:bool,n
         let distance = std.num.min(-start,TRACK_LIMIT.to_i64()).to_u32()
         return (NONE - distance,span)
     }
-    if a != NONE && pair.1 is .SpanNamed { name,nth } { span = named_span(names,a,name,nth,false) }
-    if z != NONE && pair.0 is .SpanNamed { name,nth } { span = named_span(names,z,name,nth,true) }
     if z != NONE {
         if a == NONE { a = if z >= span { z - span } else { 0 } }
         if a > z { let temp = a
@@ -1224,9 +1226,9 @@ priv fn grid_interval(c:Ctx,id:u32,names:Vec<Vec<base.Atom>>,pair:(css.GridLine,
     let z = line_number(c,id,names,pair.1,n,col,true)
     if a == NONE && pair.0 is .Named { .. } { a = sub_line(names,pair.0,n) }
     if z == NONE && pair.1 is .Named { .. } { z = sub_line(names,pair.1,n) }
-    if a <= n && pair.1 is .SpanNamed { name,nth } { z = a + named_span(names,a,name,nth,false) }
+    if a <= n && pair.1 is .SpanNamed { name,nth } { z = a + named_span(names,a,name,nth,false,n) }
     if z <= n && pair.0 is .SpanNamed { name,nth } {
-        let span = named_span(names,z,name,nth,true)
+        let span = named_span(names,z,name,nth,true,n)
         if z >= span { a = z - span }
     }
     if a <= n && pair.1 is .Span(k) && k <= n - a { z = a + k }
