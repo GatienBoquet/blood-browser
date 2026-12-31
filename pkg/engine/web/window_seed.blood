@@ -5,8 +5,6 @@ namespace web
 pub linear struct WindowSeed {
     priv ready: Vec<js.Runtime>
     priv ua: css.UaCache
-    /// Syntax of the scripts that earlier pages of this process ran.
-    priv scripts: js.ScriptCache = js.ScriptCache.new()
 }
 
 pub fn WindowSeed.empty() -> WindowSeed {
@@ -60,19 +58,17 @@ pub fn WindowSeed.instantiate(source: WindowSeed, mut dest: WindowSeed) {
 /// that finds none, a frame or a second window, makes its own as before.
 pub fn Page.lend_sheet(mut p: Page, mut source: WindowSeed) { p.host.view.css.borrow_ua(mut source.ua) }
 
-/// Memory of that syntax, which is bounded.
-pub fn WindowSeed.script_bytes(s: WindowSeed) -> u64 { s.scripts.size() }
-
-/// The same with the syntax of scripts, for a page of `client` in browser context `context`.
-pub fn Page.lend_scripts(mut p: Page, mut source: WindowSeed, client: str, context: str) {
-    source.scripts.for_page(client, context)
-    std.mem.swap(mut p.host.script_cache, mut source.scripts)
+/// The same with the syntax of the scripts that earlier pages of this process ran, for a page of `client` in
+/// browser context `context`. The process keeps it, not `WindowSeed`: every page has one of those.
+pub fn Page.lend_scripts(mut p: Page, mut kept: js.ScriptCache, client: str, context: str) {
+    kept.for_page(client, context)
+    std.mem.swap(mut p.host.script_cache, mut kept)
 }
 
 /// Only for a page that ended well and is about to close: this ends its heaps.
-pub fn Page.return_scripts(mut p: Page, mut source: WindowSeed) {
+pub fn Page.return_scripts(mut p: Page, mut kept: js.ScriptCache) {
     while move (try p.runtimes.pop_linear()) is .Ok(rt) { rt.close_reusing(mut p.host.script_cache) }
-    source.scripts = std.mem.replace(mut p.host.script_cache, js.ScriptCache.new())
+    kept = std.mem.replace(mut p.host.script_cache, js.ScriptCache.new())
 }
 
 pub fn Page.return_sheet(mut p: Page, mut source: WindowSeed) {
