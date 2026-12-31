@@ -13,10 +13,9 @@ pub struct ScriptCache {
     pub enabled: bool = false
     /// For automation: tell places apart.
     priv by_place: bool = false
-    /// Whose pages the trees come from: a client that isn't to know of the others. Another one starts empty.
-    priv client: str = ""
-    /// The browser context of the page scripts in here.
-    priv context: str = ""
+    /// Whose pages the trees come from, a client that isn't to know of the others, and after a space the browser
+    /// context of the page scripts in here. One string: every page and heap holds this struct.
+    priv owner: str = ""
     priv trees: Vec<js.ast.Program> = []
     priv places: Vec<str> = []
     priv bytes: u64 = 0
@@ -36,12 +35,13 @@ pub fn ScriptCache.new() -> ScriptCache { ScriptCache {} }
 
 /// For the next page of an automation process, in a browser context of this client.
 pub fn ScriptCache.for_page(mut c: ScriptCache, client: str, context: str) {
-    if !c.by_place || c.client != client {
-        c = ScriptCache { enabled: true, by_place: true, client: base.own(client), context: base.own(context) }
+    let owner = "$client $context"
+    if !c.by_place || !c.owner.starts_with("$client ") {
+        c = ScriptCache { enabled: true, by_place: true, owner }
         return
     }
-    if c.context == context { return }
-    c.context = base.own(context)
+    if c.owner == owner { return }
+    c.owner = move owner
     // What pages loaded stays in their context, or a site could tell that it was open in another one.
     let i = c.trees.len()
     while i > 0 {
