@@ -5,6 +5,7 @@ namespace web
 pub linear struct WindowSeed {
     priv ready: Vec<js.Runtime>
     priv ua: css.UaCache
+    priv scripts: js.ScriptCache = js.ScriptCache.new()
 }
 
 pub fn WindowSeed.empty() -> WindowSeed {

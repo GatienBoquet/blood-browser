@@ -6,6 +6,10 @@ namespace js
 /// accounting identical to a cold load.
 pub struct ScriptCache {
     pub enabled: bool = false
+    priv by_place: bool = false
+    priv client: str = ""
+    priv context: str = ""
+    priv places: Vec<str> = []
     priv trees: Vec<js.ast.Program> = []
     priv bytes: u64 = 0
 }
