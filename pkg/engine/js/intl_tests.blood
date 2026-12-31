@@ -192,9 +192,23 @@ test "Intl.DateTimeFormat checks Temporal endpoint types after coercing ordinary
 
 test "Intl Japanese weekday time ranges preserve balanced parentheses across parts" {
     let setup = "let f=new Intl.DateTimeFormat('ja',{timeZone:'UTC',weekday:'short',hour:'numeric',minute:'2-digit'}),a=Date.UTC(2020,2,1,15,4),b=Date.UTC(2020,2,1,16,4),p=f.formatRangeToParts(a,b),s=f.formatRange(a,b);"
-    verify_script("${setup}s.split('(').length===s.split(')').length && s.includes('日') && s.includes('15:04') && s.includes('16:04')","true")?
-    verify_script("${setup}p.map(x=>x.value).join('')===s && ['startRange','endRange','shared'].every(k=>{let v=p.filter(x=>x.source===k).map(x=>x.value).join('');return v.split('(').length===v.split(')').length})","true")?
-    verify_script("${setup}const group=k=>p.filter(x=>x.source===k).map(x=>x.value).join(''),l=group('startRange'),r=group('endRange'),both=group('shared');l.includes('15:04') && r.includes('16:04') && ((l.includes('(日)') && r.includes('(日)')) || both.includes('(日)'))","true")?
-    let english = setup.replace("'ja'","'en-US'")
-    verify_script("${english}s.startsWith('Sun') && p.map(x=>x.value).join('')===s","true")?
+    verify_script("${setup}s","日 15時04分～16時04分")?
+    verify_script("${setup}p.map(x=>x.source[0]+x.value).join('|')","s日|s |s15|s時|s04|s分～|e16|e時|e04|s分")?
+    verify_script("${setup}p.filter(x=>x.type==='weekday').map(x=>x.source).join()","shared")?
+    verify_script("${setup}f.formatRange(a,a)","15:04 (日)")?
+    let next = setup.replace("2020,2,1,16","2020,2,2,16")
+    verify_script("${next}s","1日(日) 15:04～2日(月) 16:04")?
+    for example in [setup.clone(),next] {
+        verify_script("${example}p.map(x=>x.value).join('')===s && ['startRange','endRange','shared'].every(k=>{let v=p.filter(x=>x.source===k).map(x=>x.value).join('');return v.split('(').length===v.split(')').length})","true")?
+    }
+    for locale in ["en-US","en-AU","en-NZ","en-SG"] {
+        let english = setup.replace("'ja'","'$locale'")
+        verify_script("${english}s.startsWith('Sun, ') && p[1].source==='shared' && p[1].value===', ' && p.map(x=>x.value).join('')===s","true")?
+        verify_script("${english}f.formatRange(a,a)===f.format(a) && !f.format(a).includes(',')","true")?
+    }
+    let seconds = setup.replace("minute:'2-digit'","minute:'2-digit',second:'numeric'")
+    verify_script("${seconds}f.formatRange(a,a+7*86400000)","15:04:00 (日)～15:04:00 (日)")?
+    verify_script("${seconds}f.formatRangeToParts(a,a+86400000).filter(x=>x.source==='shared').map(x=>x.value).join('|')",")～|)")?
+    let russian = setup.replace("'ja'","'ru'")
+    verify_script("${russian}s","вс, 15:04–16:04")?
 }
