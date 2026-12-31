@@ -44,11 +44,11 @@ test "the limit is for a frame that keeps leaving by itself, not for the forms s
 
 /// An offline handle has no I/O thread. Supply the actual pending navigation
 /// with the same document events the network thread would send.
-priv fn answer_reload(mut p: Page, html: str) {
+priv fn answer_reload(mut p: Page, html: str, url: str = "https://events.test/reload") {
     let _ = pending_navigation(mut p)
     assert p.host.view.phase is .Requested
     let id = net.ReqId { raw: p.host.io.next_id }
-    p.host.on_event(.Head { id, head: net.Head { url: "https://events.test/reload", status: 200, status_text: "OK", protocol: "h2", redirected: false,
+    p.host.on_event(.Head { id, head: net.Head { url: url.clone(), status: 200, status_text: "OK", protocol: "h2", redirected: false,
         headers: [net.Header { name: "content-type", value: "text/html" }] } })
     p.host.on_event(.Data { id, bytes: std.bytes.of_str(html) })
     p.host.on_event(.Done { id, bytes: [] })
@@ -104,20 +104,30 @@ test "a reload waits for late content unless the page takes over scrolling" {
 }
 
 test "a page that the history loads again goes back to where it was scrolled" {
-    for (mode, want) in [("auto", "1500"), ("manual", "0")] {
+    // Opposite modes make it observable if either entry uses the other's setting.
+    for (mode, want, next_mode, forward) in [("manual", "0", "auto", "800"), ("auto", "1500", "manual", "0")] {
         let p = Page.open(net.Handle.offline()?, PageOptions { scripts: true, visuals: false })
         defer p.close()
         let html = "<body style='margin:0'><div style='height:4000px'></div><script>onload=()=>{document.title=scrollY}</script>"
         let _ = p.set_content(html, "https://events.test/reload")
         p.wait(.Load, 2000)?
         let _ = p.evaluate("history.scrollRestoration = '$mode'; scrollTo(0, 1500); location.href = '/reload?next'; 1")?
-        answer_reload(mut p, "<body style='margin:0'><div style='height:4000px'></div><script>onload=()=>{document.title='next '+scrollY}</script>")
+        let next_url = "https://events.test/reload?next"
+        let next_html = "<body style='margin:0'><div style='height:4000px'></div><script>onload=()=>{document.title='next '+scrollY}</script>"
+        answer_reload(mut p, next_html, next_url)
         p.wait(.Load, 2000)?
         assert p.evaluate("document.title")? == "\"next 0\""
+        assert p.evaluate("history.scrollRestoration = '$next_mode'; scrollTo(0, 800); scrollY")? == "800"
         p.host.travel(0, -1)
         p.make_journeys()
         answer_reload(mut p, html)
         p.wait(.Load, 2000)?
         assert p.evaluate("scrollY + ' ' + document.title")? == "\"$want $want\""
+
+        p.host.travel(0, 1)
+        p.make_journeys()
+        answer_reload(mut p, next_html, next_url)
+        p.wait(.Load, 2000)?
+        assert p.evaluate("scrollY + ' ' + document.title")? == "\"$forward next $forward\""
     }
 }
