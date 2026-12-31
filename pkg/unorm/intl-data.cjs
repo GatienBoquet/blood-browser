@@ -142,13 +142,18 @@ table("skeletons",l=>{
     a.push(glue.includes("@")&&glue.includes("#")?glue:"")
   }
   // A weekday alone joins a time in its own way: "Sun 3:00 PM".
-  for(const hour12 of [false,true])for(const more of [{},{minute:"numeric"},{minute:"numeric",second:"numeric"}]){
-    const date={weekday:"long"}, time={hour:"numeric",hour12,...more}
-    const glue=skeleton(dt(l,{...date,...time})).replace(skeleton(dt(l,date)),"@").replace(skeleton(dt(l,time)),"#")
-    a.push(glue.includes("@")&&glue.includes("#")?glue:"")
-  }
+  for(const hour12 of [false,true])a.push(...weekdayGlue(l,{hour12}))
   return a
 })
+function weekdayGlue(l,options){
+  return [{},{minute:"numeric"},{minute:"numeric",second:"numeric"}].map(more=>{
+    const date={weekday:"long"}, time={hour:"numeric",...options,...more}
+    const glue=skeleton(dt(l,{...date,...time})).replace(skeleton(dt(l,date)),"@").replace(skeleton(dt(l,time)),"#")
+    return glue.includes("@")&&glue.includes("#")?glue:""
+  })
+}
+// Flexible periods can change the separator even when the clock fields match.
+table("weekday_period",l=>weekdayGlue(l,{hour12:true,dayPeriod:"short"}))
 table("months",l=>{
   let a=[]
   for(const day of ["numeric",undefined])for(const month of widths3) {

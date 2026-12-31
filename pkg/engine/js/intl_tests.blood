@@ -63,6 +63,11 @@ test "Intl weekday next to a time" {
     verify_script("${f}f('en-GB',{minute:'2-digit',second:'2-digit'})","Sun 15:04:05")?
     verify_script("${f}f('ja',{minute:'2-digit'})","15:04 (日)")?
     verify_script("${f}f('nb',{minute:'2-digit'})","søn. kl. 15:04")?
+    verify_script("${f}f('ru',{hour12:true,minute:'numeric',dayPeriod:'short'})","вс, 3:04 дня")?
+    verify_script("${f}f('ru',{hour12:true,minute:'numeric',second:'numeric',dayPeriod:'short'})","вс, 3:04:05 дня")?
+    verify_script("${f}f('ru',{hour12:false,minute:'numeric',dayPeriod:'short'})","вс 15:04")?
+    verify_script("${f}f('en-US',{hour12:true,minute:'numeric',dayPeriod:'short'})","Sun 3:04 in the afternoon")?
+    verify_script("${f}f('hi',{hour12:true,dayPeriod:'short'})","रवि 3 दोपहर")?
     // ICU 78.3 joins these like a date and a time.
     verify_script("${f}f('en-US',{minute:'numeric',timeZoneName:'long'})","Sun, 3:04 PM Coordinated Universal Time")?
     verify_script("${f}f('en-US',{minute:'numeric',timeZoneName:'short'})","Sun, 3:04 PM UTC")?
