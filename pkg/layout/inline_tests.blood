@@ -503,6 +503,27 @@ test "hanging spaces are nothing to scroll to in a nested box, with padding, or 
     }
 }
 
+test "a forced break after hanging spaces adds no scroll width" {
+    let d = dom.Document.new()
+    let h = d.create_element("html")
+    let outer = d.create_element("div")
+    d.append(d.root,h)
+    d.append(h,outer)
+    let text = d.create_text("ab          ")
+    d.append(outer,text)
+    let br = d.create_element("br")
+    d.append(outer,br)
+    let db = fonts.FontDb.new()
+    let e = css.Engine.new(css.Media {})
+    for (ws,wide) in [("pre-wrap",false),("pre",true)] {
+        d.set_attr(outer,base.atom.STYLE,"width:60px;overflow:auto;white-space:$ws")
+        let s = e.style_all(mut d)
+        let t = run(d,s,mut db,Map.new(),Options { viewport:base.Size { w:400.0,h:300.0 } })
+        let x = t.boxes[t.of_node[outer.ix]]
+        assert (x.scroll_w > x.client_width()) == wide
+    }
+}
+
 test "hanging spaces on another line preserve overflow beyond a negative inline end margin" {
     let widths: [f32; 2] = [0.0; 2]
     for i in 0u64..2 {

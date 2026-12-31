@@ -450,7 +450,7 @@ priv fn hanging_ends(c: Ctx, b: u32, mut hung: Map<u32,f32>) {
         if line.hang <= 0.0 { continue }
         for i in line.from..line.to {
             let f = c.t.frags[i]
-            if f.hang > 0.0 && c.t.boxes[f.box].origin == b {
+            if (f.hang > 0.0 || c.t.boxes[f.box].kind is .Break) && c.t.boxes[f.box].origin == b {
                 hung.insert(f.box,edge)
                 hangs = true
             }
@@ -461,7 +461,7 @@ priv fn hanging_ends(c: Ctx, b: u32, mut hung: Map<u32,f32>) {
         let line = c.t.lines[j]
         for i in line.from..line.to {
             let f = c.t.frags[i]
-            if c.t.boxes[f.box].origin == b && hung.lookup(f.box) is .Some(end) {
+            if !(c.t.boxes[f.box].kind is .Break) && c.t.boxes[f.box].origin == b && hung.lookup(f.box) is .Some(end) {
                 hung.insert(f.box,fmax(end,f.x + f.w - f.hang))
             }
         }
@@ -562,7 +562,7 @@ priv fn overflow(mut c: Ctx, styles: css.Styles) {
                         low_y = fmin(low_y,x.y - c.w[b].ry)
                     }
                 }
-                if x.kind is .Text | .Inline && hung.lookup(b) is .Some(end) && right > end && in_lines(c,b,p) { right = end }
+                if x.kind is .Text | .Inline | .Break && hung.lookup(b) is .Some(end) && right > end && in_lines(c,b,p) { right = end }
                 if back & 1 == 0 { c.t.boxes[p].scroll_w = fmax(c.t.boxes[p].scroll_w,right - bd.l) }
                 if back & 2 == 0 { c.t.boxes[p].scroll_h = fmax(c.t.boxes[p].scroll_h,bottom - bd.t) }
                 left[p] = fmax(left[p],bd.l - low_x)
