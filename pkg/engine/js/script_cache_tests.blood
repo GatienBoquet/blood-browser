@@ -1,6 +1,7 @@
 namespace js
 
 test "reuse is by exact source, not URL, with fresh bindings, closures and lazy code" {
+    provide { jsjit.RunGenerated.Off } {
     let c = ScriptCache { enabled:true }
     let padding = std.text.repeat(" ", 4096)
     let a = "let n=1;function next(){return ++n} function unused(){return 9} next();$padding"
@@ -23,9 +24,11 @@ test "reuse is by exact source, not URL, with fresh bindings, closures and lazy 
         assert rt.eval_script("next()", "after.js")? == Value.int(if i == 1 { 4 } else { 3 })
     }
     assert c.trees.len() == 2 && c.bytes > 8192
+    }
 }
 
 test "never reuse eval, non-web, rejected or short scripts; evict the oldest tree" {
+    provide { jsjit.RunGenerated.Off } {
     let padding = std.text.repeat(" ", 4096)
     let rt = Runtime.new()?
     rt.host.script_cache.enabled = true
@@ -44,9 +47,11 @@ test "never reuse eval, non-web, rejected or short scripts; evict the oldest tre
     assert c.trees.len() == 96 && c.bytes < TREE_LIMIT
     assert matching_tree(c, "0;$padding", false, script_place(true)).is_none()
     assert matching_tree(c, "96;$padding", false, script_place(true)).is_some()
+    }
 }
 
 test "module goal is part of the key, even for identical source" {
+    provide { jsjit.RunGenerated.Off } {
     let padding = std.text.repeat(" ", 4096)
     let src = "globalThis.result=42;$padding"
     let c = ScriptCache { enabled:true }
@@ -65,9 +70,11 @@ test "module goal is part of the key, even for identical source" {
         let _ = rt.run_module_program(move tree, "https://example.test/$i.js", false)?
         assert rt.eval_script("result", "test.js")? == Value.int(42)
     }
+    }
 }
 
 test "the final compile cannot retire syntax promised to a later worker" {
+    provide { jsjit.RunGenerated.Off } {
     let c = ScriptCache { enabled:true }
     let padding = std.text.repeat(" ",4096)
     let source = "let value=42;value;$padding"
@@ -84,9 +91,10 @@ test "the final compile cannot retire syntax promised to a later worker" {
         assert rt.host.script_cache.trees.is_empty()
     }
     assert c.trees.len() == 1 && !c.trees[0].scopes.is_empty()
+    }
 }
 
-priv fn page_at(url: str, mut c: ScriptCache) -> Runtime fails { std.sys.IoError } {
+priv fn page_at(url: str, mut c: ScriptCache) -> Runtime needs { jsjit.RunGenerated } fails { std.sys.IoError } {
     let rt = Runtime.new()?
     rt.host.o.scripts = true
     rt.host.doc.url = base.own(url)
@@ -97,6 +105,7 @@ priv fn page_at(url: str, mut c: ScriptCache) -> Runtime fails { std.sys.IoError
 priv fn page_ends(mut rt: Runtime, mut c: ScriptCache) { std.mem.swap(mut rt.host.script_cache, mut c) }
 
 test "in automation a tree goes back only to the same origin and client" {
+    provide { jsjit.RunGenerated.Off } {
     let c = ScriptCache.new()
     c.for_page("one", "A")
     let src = "let n=1;function next(){return ++n} next();${std.text.repeat(" ", 9000)}"
@@ -116,9 +125,11 @@ test "in automation a tree goes back only to the same origin and client" {
     assert c.trees.len() == 2
     c.for_page("two", "A")
     assert c.trees.is_empty() && c.bytes == 0
+    }
 }
 
 test "what a client evaluates in two worlds is kept twice, apart from the same text in a page" {
+    provide { jsjit.RunGenerated.Off } {
     let c = ScriptCache.new()
     c.for_page("", "A")
     let src = "(function(){let k=0;function deep(x){let step=1;return (()=>{k+=step;return k+x})()} return deep})()//${std.text.repeat("-", 9000)}"
@@ -136,9 +147,11 @@ test "what a client evaluates in two worlds is kept twice, apart from the same t
         assert rt.host.script_cache.trees.is_empty()
     }
     assert c.trees.len() == 3
+    }
 }
 
 test "a function that ran is not parsed again on the next page, others still are" {
+    provide { jsjit.RunGenerated.Off } {
     let c = ScriptCache.new()
     c.for_page("", "A")
     let body = "let a=x,b={y:[x,2.5]};class K{#p=x;get(){return this.#p}} function inner(z=a){return z+b.y[1]+new K().get()} for(let i=0;i<2;i++)a+=i;return inner()"
@@ -156,9 +169,11 @@ test "a function that ran is not parsed again on the next page, others still are
         if i == 3 { assert rt.eval_script("other(2)", "after")? == Value.num(7.5) }
     }
     assert c.trees.len() == 1
+    }
 }
 
 test "a script with another number in it needs no parse, and no other difference passes for one" {
+    provide { jsjit.RunGenerated.Off } {
     let c = ScriptCache.new()
     c.for_page("", "A")
     let pad = std.text.repeat("-", 9000)
@@ -178,9 +193,11 @@ test "a script with another number in it needs no parse, and no other difference
         assert (before - rt.host.script_cache.trees.len() == 1) == k.2
         assert rt.units[0].tree.text().eq(source)
     }
+    }
 }
 
 test "a collection leaves the syntax that the next page of a client can use" {
+    provide { jsjit.RunGenerated.Off } {
     let c = ScriptCache.new()
     c.for_page("", "A")
     let src = "function f(){return 7} f();//${std.text.repeat("-", 9000)}"
@@ -194,9 +211,11 @@ test "a collection leaves the syntax that the next page of a client can use" {
         assert rt.units[0].reusable == !stress && rt.units[0].tree.is_whole() == !stress
     }
     assert c.trees.is_empty()
+    }
 }
 
 test "the same script of the same origin in another context is parsed again, a client's own is not" {
+    provide { jsjit.RunGenerated.Off } {
     let c = ScriptCache.new()
     let src = "let n=1;function next(){return ++n} next();${std.text.repeat(" ", 9000)}"
     let own = "(function(){return 5})()//${std.text.repeat("-", 9000)}"
@@ -215,9 +234,11 @@ test "the same script of the same origin in another context is parsed again, a c
         i += 1
     }
     assert c.trees.len() == 2
+    }
 }
 
 test "a tree is as good as new after a compilation that failed, eval and new Function" {
+    provide { jsjit.RunGenerated.Off } {
     let c = ScriptCache.new()
     c.for_page("", "A")
     // The compiler gives up on nesting that the parser still takes.
@@ -239,9 +260,11 @@ test "a tree is as good as new after a compilation that failed, eval and new Fun
         assert rt.eval_script("good.toString().length", "")? == rt.eval_script("(''+good).length", "")?
     }
     assert c.trees.len() == 1
+    }
 }
 
 test "a page's script with one other byte, digits included, is parsed" {
+    provide { jsjit.RunGenerated.Off } {
     let c = ScriptCache.new()
     c.for_page("one", "A")
     let src = "function f(a,b){let s='x1';return a+b*7+s.length} f(1,2);${std.text.repeat(" ", 9000)}"
@@ -268,9 +291,11 @@ test "a page's script with one other byte, digits included, is parsed" {
     assert (try take_like(mut c, bytes, true, place)).is_err()
     assert (try take_like(mut c, bytes, false, script_place(false, "https://a.test https://a.test"))).is_err()
     assert (try take_like(mut c, bytes, false, place)).is_ok()
+    }
 }
 
 test "neither a page's script nor a client's reaches another client" {
+    provide { jsjit.RunGenerated.Off } {
     let c = ScriptCache.new()
     let src = "let n=1;n;${std.text.repeat(" ", 9000)}"
     for client in ["one", "two"] {
@@ -282,4 +307,5 @@ test "neither a page's script nor a client's reaches another client" {
         assert rt.eval_client("(()=>1)()${std.text.repeat(" ", 9000)}", "")? == Value.int(1)
     }
     assert c.trees.len() == 2
+    }
 }
