@@ -145,6 +145,11 @@ test "Intl.DisplayNames knows the common regional languages" {
     verify_script("new Intl.DisplayNames('en',{type:'language',languageDisplay:'standard'}).of('fr-CA')","French (Canada)")?
 }
 
+test "Intl.DisplayNames does not lose variants when the region is known" {
+    verify_script("new Intl.DisplayNames('en',{type:'language',fallback:'none'}).of('es-419-fonipa')","undefined")?
+    verify_script("new Intl.DisplayNames('en',{type:'language'}).of('es-419-fonipa')","es-419-fonipa")?
+}
+
 test "Intl.DisplayNames region aliases use the long fallback" {
     verify_script("new Intl.DisplayNames('en',{type:'region',style:'short'}).of('UK')","United Kingdom")?
     verify_script("new Intl.DisplayNames('en',{type:'region',style:'short'}).of('GB')","UK")?
