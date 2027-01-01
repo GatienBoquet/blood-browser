@@ -11,7 +11,7 @@ pub fn WindowSeed.empty() -> WindowSeed {
     WindowSeed { ready: Vec.new_linear<js.Runtime>(), ua: css.UaCache.empty() }
 }
 
-pub fn WindowSeed.prepare() -> WindowSeed fails { std.sys.IoError } {
+pub fn WindowSeed.prepare() -> WindowSeed needs { jsjit.RunGenerated } fails { std.sys.IoError } {
     let rt = js.Runtime.new()?
     install_window_core(mut rt)
     let seed = WindowSeed { ready: Vec.new_linear<js.Runtime>(), ua: css.UaCache.parse() }
@@ -57,6 +57,19 @@ pub fn WindowSeed.instantiate(source: WindowSeed, mut dest: WindowSeed) {
 /// document instead of being copied: the page has it from here until `return_sheet`. A document
 /// that finds none, a frame or a second window, makes its own as before.
 pub fn Page.lend_sheet(mut p: Page, mut source: WindowSeed) { p.host.view.css.borrow_ua(mut source.ua) }
+
+/// The same with the syntax of the scripts that earlier pages of this process ran, for a page of `client` in
+/// browser context `context`. The process keeps it, not `WindowSeed`: every page has one of those.
+pub fn Page.lend_scripts(mut p: Page, mut kept: js.ScriptCache, client: str, context: str) {
+    kept.for_page(client, context)
+    std.mem.swap(mut p.host.script_cache, mut kept)
+}
+
+/// Only for a page that ended well and is about to close: this ends its heaps.
+pub fn Page.return_scripts(mut p: Page, mut kept: js.ScriptCache) {
+    while move (try p.runtimes.pop_linear()) is .Ok(rt) { rt.close_reusing(mut p.host.script_cache) }
+    kept = std.mem.replace(mut p.host.script_cache, js.ScriptCache.new())
+}
 
 pub fn Page.return_sheet(mut p: Page, mut source: WindowSeed) {
     if source.ua.ready() || p.top >= p.host.documents() { return }

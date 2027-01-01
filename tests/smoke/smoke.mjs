@@ -8,9 +8,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { decode } from '../lab/png.mjs';
 import { depth } from './depth.mjs';
+import { workerCleanup } from './worker-cleanup.mjs';
+import { registers } from './registers.mjs';
+
+// Loopback fixtures must never go through a developer's proxy.
+for (const key of Object.keys(process.env)) if (/^(https?|all|no)_proxy$|^REQUEST_METHOD$/i.test(key)) delete process.env[key];
 
 const bin = path.resolve(process.argv[2] ?? 'out/blood-browser');
 const PAGE = `<!doctype html><html><head><meta charset=utf-8><title>Smoke</title><link rel=stylesheet href="s/style.css"></head>
@@ -36,7 +41,9 @@ const KINDS = Buffer.from(`<!doctype html><meta charset=windows-1250><script src
 <script id=off>r.push('ran')</script><script>r.push('end')</script>`, 'latin1');
 const server = http.createServer((req, res) => {
   const send = (code, type, body, more = {}) => { res.writeHead(code, { 'content-type': type, ...more }); res.end(body); };
-  if (req.url === '/start') send(302, 'text/plain', '', { location: '/dir/page.html' });
+  if (req.url === `${base}/route`) send(200, 'text/html', '<p>proxy</p>');
+  else if (req.url === '/route') send(200, 'text/html', '<p>direct</p>');
+  else if (req.url === '/start') send(302, 'text/plain', '', { location: '/dir/page.html' });
   else if (req.url === '/dir/page.html') send(200, 'text/html; charset=utf-8', PAGE);
   else if (req.url === '/dir/s/style.css') send(200, 'text/css', CSS);
   else if (req.url === '/js') send(200, 'text/html', JS);
@@ -47,6 +54,7 @@ const server = http.createServer((req, res) => {
   else if (req.url === '/hung') send(200, 'text/html', `<!doctype html><script src=/never.js></script><h1>Content</h1><script>document.body.append('ran')</script><p>end</p>`);
   else if (req.url === '/never.js') setTimeout(() => send(200, 'text/javascript', ''), 15000).unref();
   else if (req.url === '/slow.css') setTimeout(() => send(200, 'text/css', 'body{background:rgb(1,2,3)}'), 400);
+  else if (req.url === '/moved') send(302, 'text/plain', '', { location: '/nowhere' });
   else send(404, 'text/plain', 'no');
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -56,13 +64,66 @@ fs.mkdirSync(path.join(dir, 's'));
 fs.writeFileSync(path.join(dir, 'page.html'), PAGE);
 fs.writeFileSync(path.join(dir, 's/style.css'), CSS);
 
-const run = (...args) => new Promise((resolve) => {
-  const p = spawn(bin, args, { timeout: 20000 }), out = [], err = [];
+const run = (...args) => runWith({}, ...args);
+const runWith = (env, ...args) => new Promise((resolve) => {
+  const p = spawn(bin, args, { timeout: 20000, env: { ...process.env, ...env } }), out = [], err = [];
   p.stdout.on('data', (d) => out.push(d)); p.stderr.on('data', (d) => err.push(d));
   p.on('close', (code, signal) => resolve({ code, signal, out: Buffer.concat(out), err: Buffer.concat(err).toString() }));
 });
 let pass = 0, fail = 0;
 const check = (name, ok, detail = '') => { ok ? pass++ : fail++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : `  ${String(detail).slice(0, 600)}`}`); };
+
+// A proxy gets an absolute request target, an origin gets just the path.
+for (const [label, env, flags, expected] of [
+  ['bare URL', { http_proxy: base }, [], 'proxy'],
+  ['uppercase', { HTTP_PROXY: base }, [], 'proxy'],
+  ['invalid unused scheme', { HTTPS_PROXY: 'invalid://unused' }, [], 'direct'],
+  ['invalid bypassed', { http_proxy: 'invalid://unused' }, ['--no-proxy', '*'], 'direct'],
+  ['matching port', { http_proxy: base, NO_PROXY: new URL(base).host }, [], 'direct'],
+  ['other port', { http_proxy: base, NO_PROXY: '127.0.0.1:1' }, [], 'proxy'],
+  ['scheme isolation', { HTTPS_PROXY: base }, [], 'direct'],
+  ['fallback', { ALL_PROXY: base }, [], 'proxy'],
+  ['bypass', { http_proxy: base, NO_PROXY: '127.0.0.1' }, [], 'direct'],
+  ['flag bypass', { http_proxy: base }, ['--no-proxy', '*'], 'direct'],
+  ['explicit', { http_proxy: 'invalid://unused' }, ['--proxy', base], 'proxy'],
+  ['CGI', { REQUEST_METHOD: 'GET', HTTP_PROXY: base }, [], 'direct'],
+]) {
+  const r = await runWith(env, 'markdown', ...flags, `${base}/route`);
+  check(`CLI proxy: ${label}`, r.code === 0 && r.out.toString().trim() === expected, r.err || r.out);
+}
+
+const brokenProxy = { ALL_PROXY: 'invalid://private-marker' };
+const localProxy = await runWith(brokenProxy, 'text', 'data:text/plain,local');
+check('CLI proxy: data needs no route', localProxy.code === 0 && localProxy.out.toString().trim() === 'local', localProxy.err);
+const broken = await runWith(brokenProxy, 'markdown', `${base}/route`);
+check('CLI proxy: selected route fails without echoing the setting',
+  broken.code === 4 && broken.err.includes('proxy_failed') && !broken.err.includes('private-marker'));
+
+const capture = path.join(dir, 'proxy.pdf');
+const routes = [];
+const record = req => routes.push(req.url);
+server.on('request', record);
+for (const [label, flags, expected] of [
+  ['implicit loopback', [], '/route'],
+  ['inherited', ['--proxy-bypass-list=<-loopback>'], `${base}/route`],
+  ['disabled', ['--proxy-bypass-list=<-loopback>', '--no-proxy-server'], '/route'],
+]) {
+  routes.length = 0;
+  fs.rmSync(capture, { force: true });
+  const r = await runWith({ http_proxy: base }, '--headless', ...flags, `--print-to-pdf=${capture}`, `${base}/route`);
+  check(`Chrome PDF proxy: ${label}`, r.code === 0 && fs.existsSync(capture) &&
+    fs.readFileSync(capture).subarray(0, 5).toString() === '%PDF-' && routes[0] === expected, r.err || routes);
+}
+server.off('request', record);
+
+// Exercise the real batch loop. Only result 2 points at a directory.
+fs.mkdirSync(path.join(dir, 'result-2.txt'));
+const mixed = await run('text', '-j', '2', '--selector', 'b', '-o', path.join(dir, 'result-{n}.txt'),
+  'data:text/html,<p>A', 'data:text/html,<b>B', 'data:text/html,<b>C');
+const last = path.join(dir, 'result-3.txt');
+check('batch: retain the page error and continue after a write error',
+  mixed.code === 6 && mixed.err.includes('no_such_element') && mixed.err.includes('result-2.txt') &&
+  fs.existsSync(last) && fs.readFileSync(last, 'utf8').trim() === 'C', mixed.err);
 
 async function page(kind, url, linkBase) {
   const md = await run('markdown', url), t = md.out.toString();
@@ -117,6 +178,17 @@ const direct = await run(...chrome);
 check("Chrome's PDF command line keeps its network flags", proxied.code === 4 && !leaked && direct.code === 0 && fs.existsSync(pdf) && agents[0] === 'Smoke/1', `${proxied.code} ${direct.code} ${agents} ${proxied.err} ${direct.err}`);
 const missing = await run('markdown', `${base}/nowhere`), refused = await run('markdown', 'http://127.0.0.1:1/');
 check('a 404 page still renders', missing.code === 0 && /^no$/m.test(missing.out.toString()), missing.out + missing.err);
+check('a 404 page is reported on stderr', missing.err.trim() === 'blood-browser: page 1: the site answered 404', missing.err);
+const kept = path.join(dir, 'page-{n}.txt'), first = path.join(dir, 'page-1.txt'), second = path.join(dir, 'page-2.txt');
+const strict = await run('text', '--fail', `${base}/moved`), moved = await run('text', '--fail', `${base}/start`), local = await run('text', '--fail', 'data:text/plain,local');
+check('--fail: a redirect to a 404 page fails', strict.code === 4 && strict.out.length === 0 && strict.err.startsWith('blood-browser: page 1: http_status: the site answered 404'), `${strict.code} ${strict.out} ${strict.err}`);
+check('--fail: a redirect to a good page and a data: URL pass', moved.code === 0 && !moved.err && local.code === 0 && !local.err, moved.err + local.err);
+const several = await run('text', '--fail', '-o', kept, `${base}/start`, `${base}/nowhere`);
+check('--fail: only the good page of a batch is saved', several.code === 4 && fs.existsSync(first) && !fs.existsSync(second) && several.err.includes('page 2: http_status:'), `${several.code} ${several.err}`);
+const jar = path.join(dir, 'jar.json'), denied = await run('text', '--fail', '--cookie-jar', jar, `${base}/nowhere`);
+check('--fail: the cookie jar is left alone', denied.code === 4 && !fs.existsSync(jar), `${denied.code} ${denied.err}`);
+const lines = await run('text', '--fail', `${base}/nowhere`, `${base}/start`), rows = lines.out.toString().trim().split('\n');
+check('--fail: JSON Lines hold an error for the bad page', lines.code === 4 && rows.length === 2 && rows[0].includes('"code":"http_status"') && rows[1].includes('"status":200'), lines.out);
 check('a refused connection is an error', refused.code > 0 && refused.err.length > 0, refused.code);
 if (process.argv.includes('--js')) {
   const t = (await run('markdown', `${base}/js`)).out.toString();
@@ -124,6 +196,17 @@ if (process.argv.includes('--js')) {
   check('js: timer before networkidle', (await run('markdown', `${base}/js`, '--wait-until', 'networkidle')).out.toString().includes('from a timer'));
   const v = await run('eval', `${base}/js`, '--script', 'document.title + document.querySelectorAll("li").length');
   check('js: eval', v.out.toString().trim() === '"After3"', v.out + v.err);
+  const leaf = await run('eval', `${base}/js`, '--script', `let add=(a,b)=>a+b, sub=(a,b)=>a-b; [add(2,3),sub(2,3),add(2147483647,1),sub(-2147483648,1),add(1.5,2),add('x',2),[1,2147483647,1.5,'x'].map(x=>x+1).join(','),[-2147483648,1].map(x=>x-1).join(',')].join('|')`);
+  check('js: numeric leaf add/sub, overflow, doubles and fallback', leaf.out.toString().trim() === '"5|-1|2147483648|-2147483649|3.5|x2|2,2147483648,2.5,x1|-2147483649,0"', leaf.out + leaf.err);
+  const long = '<p id=p></p><script>for(let i=0;i<200;i++)alert("x");p.innerHTML="<span>1</span> ".repeat(100000);p.offsetHeight</script>';
+  const note = 'blood-browser: page 1: the page is too large to lay out: the end of it was left out';
+  const cut = await run('eval', '--html', long, '--script', 'p.children.length'), read = await run('text', '--html', long);
+  check('js: eval warns once on stderr about a cut page even after 200 alerts', cut.code === 0 && cut.out.toString().trim() === '100000' && cut.err.split(note).length === 2, cut.out + cut.err);
+  check('js: text has all of that page and no warning', read.code === 0 && read.out.toString().trim().split(/\s+/).length === 100000 && !read.err.includes('too large'), read.err);
+  const greedy = '<p>before</p><p id=p></p><script>const k=[];(async()=>{await 0;for(let i=0;i<2000;i++)k.push("x".repeat(1e5).split(""));p.textContent="after"})()</script>';
+  const memory = 'blood-browser: page 1: the page ran out of memory: some of its scripts did not finish';
+  const oom = await run('text', '--settle-ms', '20000', '--html', greedy);
+  check('js: text warns once on stderr when a page runs out of memory', oom.code === 0 && oom.out.toString().trim() === 'before' && oom.err.split(memory).length === 2, oom.out + oom.err);
   const h = (await run('text', `${base}/hung`, '--timeout-ms', '1500')).out.toString();
 check('js: a text page wraps its lines whatever policy came with it', (await run('eval', `${base}/text`, '--script', 'getComputedStyle(document.querySelector("pre")).whiteSpace+(document.documentElement.scrollWidth<=innerWidth)')).out.toString().trim() === '"pre-wraptrue"');
   check('js: the character set of a script, and one that an observer switches off', (await run('eval', `${base}/kinds`, '--script', 'r.join()')).out.toString().trim() === '"1,2,2,end"');
@@ -140,13 +223,40 @@ if (process.platform === 'win32') {
     check(`Windows: ${command} reports the Windows limitation`, r.code === 2 && r.err.includes('not available'), r.err);
   }
 } else {
+  // -o writes through what isn't a file of its own, as a shell redirect does.
+  const pipe = path.join(dir, 'pipe'), target = path.join(dir, 'target.txt'), link = path.join(dir, 'link.txt');
+  execFileSync('mkfifo', [pipe]); fs.writeFileSync(target, 'old'); fs.symlinkSync('target.txt', link);
+  const hi = ['text', '--html', '<p>hi</p>', '-o'];
+  // The tiny result fits in the pipe buffer. Open before spawning the writer;
+  // even a regression that replaces the FIFO can't strand a waiting reader.
+  const reader = fs.openSync(pipe, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  try {
+    const piped = await run(...hi, pipe, '--sync');
+    const buf = Buffer.alloc(32);
+    check('-o: a named pipe gets the output and stays', piped.code === 0 && fs.lstatSync(pipe).isFIFO() &&
+      buf.toString('utf8', 0, fs.readSync(reader, buf)).trim() === 'hi', piped.err);
+  } finally { fs.closeSync(reader); }
+  const linked = await run(...hi, link);
+  check('-o: a link stays, and its target gets the output', linked.code === 0 && fs.lstatSync(link).isSymbolicLink() && fs.readFileSync(target, 'utf8').trim() === 'hi', linked.err);
+  const old = path.join(dir, 'old.txt');
+  fs.writeFileSync(target, 'original'); fs.linkSync(target, old);
+  const regular = await run(...hi, target, '--sync');
+  check('-o: regular files are replaced, not truncated', regular.code === 0 &&
+    fs.readFileSync(old, 'utf8') === 'original' && fs.readFileSync(target, 'utf8').trim() === 'hi', regular.err);
+  // Never give a potentially regressed binary a system path to replace.
+  const device = path.join(dir, 'null');
+  fs.symlinkSync('/dev/null', device);
+  const none = await run(...hi, device, '--sync');
+  check('-o: sync skips the null device', none.code === 0 && fs.lstatSync(device).isSymbolicLink() && fs.statSync(device).isCharacterDevice(), none.err);
   const agent = await run('agent', '--no-llm', '--allow-private-networks', '--url', `${base}/start`, '--task', '/extract {"first":"li"}');
   check('agent: a command without a model', agent.code === 0 && agent.out.toString().trim() === '{"first":"first"}', agent.out + agent.err);
   fs.writeFileSync(`${dir}/saved.js`, `await page.goto(${JSON.stringify(`${base}/start`)}); return page.extract({ first: 'li' });`);
   const saved = await run('run', `${dir}/saved.js`, '--allow-private-networks');
   check('run: a saved script', saved.code === 0 && saved.out.toString().trim() === '{"first":"first"}', saved.out + saved.err);
 }
+await workerCleanup(bin, check);
 await depth(bin, check);
+if (process.argv.includes('--js')) await registers(bin, check);
 server.close(); fs.rmSync(dir, { recursive: true });
 console.log(`${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
